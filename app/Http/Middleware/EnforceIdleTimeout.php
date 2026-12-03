@@ -22,29 +22,32 @@ use Symfony\Component\HttpFoundation\Response;
  * berisi data pasien tidak tetap terbuka di meja yang ditinggal, frontend
  * juga menghitung idle dari aktivitas pengguna dan logout sendiri (lihat
  * resources/js/Lib/useIdleLogout.ts).
+ *
+ * Dipakai juga oleh panel vendor sebagai `EnforceIdleTimeout:vendor`, dengan
+ * batas dari `simklinik.vendor.idle_timeout_minutes`.
  */
 class EnforceIdleTimeout
 {
     public const SESSION_KEY = 'last_activity_at';
 
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string $guard = 'web'): Response
     {
-        if (! $request->user()) {
+        if (! $request->user($guard)) {
             return $next($request);
         }
 
-        /** @var Tenant $tenant */
-        $tenant = tenant();
-        $limit = $tenant->idleTimeoutMinutes() * 60;
+        $limit = self::limitMinutes($guard) * 60;
         $last = $request->session()->get(self::SESSION_KEY);
 
         if (is_int($last) && now()->getTimestamp() - $last > $limit) {
             $request->attributes->set('logout_reason', 'idle_server');
-            Auth::guard('web')->logout();
+            Auth::guard($guard)->logout();
             $request->session()->invalidate();
             $request->session()->regenerateToken();
 
-            return redirect()->route('login')->with('status', self::expiredMessage());
+            return redirect()
+                ->route($guard === 'vendor' ? 'vendor.login' : 'login')
+                ->with('status', self::expiredMessage($guard));
         }
 
         self::touch($request);
@@ -57,9 +60,20 @@ class EnforceIdleTimeout
         $request->session()->put(self::SESSION_KEY, now()->getTimestamp());
     }
 
-    public static function expiredMessage(): string
+    public static function limitMinutes(string $guard = 'web'): int
     {
-        $minutes = tenant() instanceof Tenant ? tenant()->idleTimeoutMinutes() : config('simklinik.idle_timeout_minutes');
+        if ($guard === 'vendor') {
+            return (int) config('simklinik.vendor.idle_timeout_minutes');
+        }
+
+        return tenant() instanceof Tenant
+            ? tenant()->idleTimeoutMinutes()
+            : (int) config('simklinik.idle_timeout_minutes');
+    }
+
+    public static function expiredMessage(string $guard = 'web'): string
+    {
+        $minutes = self::limitMinutes($guard);
 
         return "Sesi berakhir karena tidak ada aktivitas selama {$minutes} menit. Silakan masuk kembali.";
     }

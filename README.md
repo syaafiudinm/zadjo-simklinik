@@ -19,8 +19,8 @@ Dokumen acuan: [Arsitektur](docs/ARCHITECTURE.md) · [PRD](PRD-SIM-Klinik-SaaS.m
 | S1-07 | Audit trail | ✅ |
 | S1-08 | Antrian tenant-aware + Horizon | ✅ |
 | S1-09 | Suite test isolasi tenant + gerbang CI | ✅ |
-| S1-10 | Admin panel vendor | ⬜ berikutnya |
-| S1-11 | Deploy staging | ⬜ |
+| S1-10 | Admin panel vendor | ✅ |
+| S1-11 | Deploy staging | ⬜ menunggu server |
 
 ---
 
@@ -63,12 +63,16 @@ make dev     # server Laravel :8000 + Vite + Horizon (worker antrian)
 
 | Alamat | Isi |
 |---|---|
-| <http://simklinik.localhost:8000> | Domain pusat (panel vendor menyusul di S1-10) |
+| <http://simklinik.localhost:8000> | Landing page publik |
+| <http://admin.simklinik.localhost:8000> | Panel vendor — daftar, buat, dan ubah status klinik |
 | <http://klinik-melati.simklinik.localhost:8000> | Klinik aktif |
 | <http://klinik-anggrek.simklinik.localhost:8000> | Klinik hanya-baca (banner peringatan) |
 | <http://klinik-kamboja.simklinik.localhost:8000> | Klinik ditangguhkan (halaman penjelasan) |
 | <http://localhost:8025> | Mailpit — email undangan & reset password |
-| <http://admin.simklinik.localhost:8000/horizon> | Horizon — antrian (basic auth, lihat `HORIZON_BASIC_AUTH_*` di `.env`) |
+| <http://admin.simklinik.localhost:8000/horizon> | Horizon — antrian (login panel vendor) |
+
+Akun panel vendor (hanya lingkungan lokal): `operator@simklinik.test` / `password`.
+Di lingkungan lain buat dengan `php artisan vendor:user <email> --name="<nama>"`.
 
 Akun contoh tiap klinik (hanya lingkungan lokal):
 
@@ -78,6 +82,10 @@ Akun contoh tiap klinik (hanya lingkungan lokal):
 | `registrar@<slug>.test` | `password` | Petugas Pendaftaran |
 
 ## Mengelola klinik
+
+Lewat panel vendor (<http://admin.simklinik.localhost:8000>): **Klinik baru**
+untuk mendaftarkan, dan halaman detail klinik untuk mengubah status (aktif,
+hanya-baca, ditangguhkan) dengan alasan yang tercatat. Atau lewat CLI:
 
 ```bash
 php artisan tenant:create klinik-melati "Klinik Melati" admin@melati.id

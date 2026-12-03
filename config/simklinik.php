@@ -17,6 +17,20 @@ return [
     */
     'idle_timeout_bounds' => [5, 120],
 
+    'vendor' => [
+        /*
+        | Host panel vendor dan dashboard Horizon. Harus subdomain yang dipesan
+        | (`tenancy.reserved_subdomains`) dan terdaftar di CENTRAL_DOMAINS,
+        | supaya tidak pernah dicocokkan sebagai klinik.
+        */
+        'domain' => env('VENDOR_DOMAIN', 'admin.'.env('CENTRAL_DOMAIN', 'simklinik.localhost')),
+
+        // Batas idle operator vendor, dalam menit. Panel ini bisa
+        // menangguhkan klinik; sesi yang ditinggal terbuka sama berbahayanya
+        // dengan meja pendaftaran.
+        'idle_timeout_minutes' => (int) env('VENDOR_IDLE_TIMEOUT', 30),
+    ],
+
     /*
     | Hak user MySQL runtime tenant, per tabel (lihat TenantDatabaseGrants).
     |

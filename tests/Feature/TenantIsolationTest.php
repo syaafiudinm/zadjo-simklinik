@@ -3,12 +3,14 @@
 declare(strict_types=1);
 
 use App\Enums\AuditEvent;
+use App\Enums\TenantStatus;
 use App\Exceptions\TenantContextMismatchException;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Models\AuditLog;
 use App\Models\Polyclinic;
 use App\Models\Tenant;
 use App\Models\User;
+use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Context;
@@ -38,7 +40,8 @@ use Tests\Fixtures\Jobs\RenamePolyclinic;
 | dulu — pastikan test itu gagal — baru perbaiki kodenya.
 |
 | Tujuh butir pertama mengikuti Sprint 1 §S1-09. Butir 8 berisi celah yang
-| pernah benar-benar ditemukan saat membangun sistem ini.
+| pernah benar-benar ditemukan saat membangun sistem ini. Butir 9 menjaga
+| batas antara klinik dan panel vendor (S1-10).
 |
 */
 
@@ -564,4 +567,106 @@ it('menyimpan jejak audit di database klinik masing-masing', function () {
     expect(auditOf($a, AuditEvent::AccessDenied))->toHaveCount(1)
         ->and(auditOf($b, AuditEvent::AccessDenied))->toHaveCount(0)
         ->and(auditOf($b)->pluck('auditable_label')->implode(' '))->not->toContain('klinik-a');
+});
+
+// ─── 9. Panel vendor tidak menembus batas klinik ─────────────────────
+//
+// Panel vendor hidup di host admin, memakai guard dan tabel pengguna sendiri
+// di database pusat. Sesi tidak boleh menyeberang ke arah mana pun, dan
+// tindakan vendor atas satu klinik tidak boleh menyentuh klinik lain.
+
+it('tidak menerima cookie sesi panel vendor di subdomain klinik', function () {
+    $a = $this->createTenant('klinik-a');
+    $this->createVendor();
+
+    $cookie = loginVendorVia($this);
+
+    // Kontrol positif: cookie ini memang sesi vendor yang valid.
+    asBrowser($this, $cookie)->get($this->vendorUrl('/tenants'))->assertOk();
+
+    asBrowser($this, $cookie)->get($this->tenantUrl($a, '/'))
+        ->assertRedirect($this->tenantUrl($a, '/login'));
+    $this->assertGuest('web');
+
+    // Sesinya dibakar ScopeSessionToTenant (pemilik `central` ≠ klinik A),
+    // jadi cookie curian itu juga hangus di panel vendor.
+    asBrowser($this, $cookie)->get($this->vendorUrl('/tenants'))
+        ->assertRedirect($this->vendorUrl('/login'));
+    $this->assertGuest('vendor');
+});
+
+it('tidak menerima cookie sesi klinik di panel vendor, Horizon, maupun landing page', function () {
+    $a = $this->createTenant('klinik-a');
+    setPassword($a, 'admin@klinik-a.test', PASSWORD_A);
+
+    $cookie = loginVia($this, $a, 'admin@klinik-a.test', PASSWORD_A);
+    asBrowser($this, $cookie)->get($this->tenantUrl($a, '/'))->assertOk();
+
+    // Landing page tidak punya penjaga sesi sendiri. Guard `web` tidak boleh
+    // di-resolve di sana: ia akan mencari tabel `users` di database pusat.
+    asBrowser($this, $cookie)->get($this->centralUrl())
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('auth.user', null)->where('vendor', null));
+
+    // Kontrol positif: sesi klinik itu memang ada di store sebelum dibawa ke panel.
+    $sessionId = CookieValuePrefix::remove(decrypt($cookie, false));
+    $store = fn () => app('session')->driver()->getHandler()->read($sessionId);
+    expect($store())->not->toBe('');
+
+    asBrowser($this, $cookie)->get($this->vendorUrl('/tenants'))
+        ->assertRedirect($this->vendorUrl('/login'));
+    $this->assertGuest('vendor');
+
+    // Dibakar ScopeSessionToCentral — isinya dihapus dari store, bukan
+    // sekadar ditandai ulang — sehingga kembali ke klinik pun sudah tamu.
+    expect($store())->toBe('');
+    asBrowser($this, $cookie)->get($this->tenantUrl($a, '/'))
+        ->assertRedirect($this->tenantUrl($a, '/login'));
+
+    $fresh = loginVia($this, $a, 'admin@klinik-a.test', PASSWORD_A);
+    asBrowser($this, $fresh)->get('http://'.config('horizon.domain').'/'.config('horizon.path'))
+        ->assertRedirect($this->vendorUrl('/login'));
+});
+
+it('mengubah status satu klinik dari panel vendor tanpa menyentuh klinik lain', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->actingAs($this->createVendor(), 'vendor');
+
+    $this->put($this->vendorUrl('/tenants/klinik-a/status'), [
+        'status' => 'suspended',
+        'reason' => 'Uji isolasi perubahan status.',
+    ])->assertSessionHasNoErrors();
+
+    expect($a->fresh()->status)->toBe(TenantStatus::Suspended)
+        ->and($b->fresh()->status)->toBe(TenantStatus::Active);
+
+    $this->freshProcess();
+    $this->actingAs($this->adminOf($b))->get($this->tenantUrl($b))->assertOk();
+
+    $this->freshProcess();
+    $this->actingAs($this->adminOf($a))->get($this->tenantUrl($a))->assertForbidden();
+});
+
+it('hanya menyentuh database pusat saat melayani panel vendor', function () {
+    $this->createTenant('klinik-a');
+    $this->createTenant('klinik-b');
+    $this->actingAs($this->createVendor(), 'vendor');
+
+    $connections = [];
+    DB::listen(function ($query) use (&$connections) {
+        $connections[] = $query->connectionName;
+    });
+
+    $this->get($this->vendorUrl('/tenants'))->assertOk();
+    $this->get($this->vendorUrl('/tenants/klinik-a'))->assertOk();
+    $this->put($this->vendorUrl('/tenants/klinik-a/status'), [
+        'status' => 'read_only',
+        'reason' => 'Uji koneksi panel vendor.',
+    ])->assertSessionHasNoErrors();
+
+    // Tidak satu pun query lewat koneksi tenant atau admin server, dan
+    // tenancy tidak pernah diinisialisasi.
+    expect(array_values(array_unique($connections)))->toBe([config('tenancy.database.central_connection')])
+        ->and(tenancy()->initialized)->toBeFalse();
 });

@@ -6,6 +6,7 @@ namespace App\Providers;
 
 use App\Http\Middleware\EnsureTenantIsUsable;
 use App\Http\Middleware\HandleInertiaRequests;
+use App\Http\Middleware\ScopeSessionToCentral;
 use App\Http\Middleware\ScopeSessionToTenant;
 use App\Jobs\DeleteTenantDatabase;
 use App\Models\Tenant;
@@ -306,8 +307,10 @@ class TenancyServiceProvider extends ServiceProvider
         // alih-alih menjelaskan bahwa aksesnya dihentikan.
         //
         // Urutan akhir: identifikasi tenant → sesi → props Inertia → cakupan
-        // sesi → status tenant → autentikasi.
-        foreach ([HandleInertiaRequests::class, ScopeSessionToTenant::class, EnsureTenantIsUsable::class] as $middleware) {
+        // sesi → status tenant → autentikasi. Panel vendor memakai pasangan
+        // ScopeSessionToCentral di posisi yang sama: sesi klinik yang dibawa
+        // ke host admin dibakar sebelum guard sempat membacanya.
+        foreach ([HandleInertiaRequests::class, ScopeSessionToTenant::class, ScopeSessionToCentral::class, EnsureTenantIsUsable::class] as $middleware) {
             $kernel->addToMiddlewarePriorityBefore(AuthenticatesRequests::class, $middleware);
         }
     }

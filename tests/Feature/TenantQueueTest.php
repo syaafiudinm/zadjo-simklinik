@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-use App\Http\Middleware\HorizonBasicAuth;
 use App\Jobs\ProvisionTenant;
 use App\Jobs\SendPasswordResetLink;
 use App\Jobs\SendUserInvitation;
 use App\Models\Polyclinic;
 use App\Models\Tenant;
+use App\Models\User;
 use App\Support\QueueTimeoutGuard;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Http\Request;
@@ -146,41 +146,44 @@ function horizonUrl(): string
     return 'http://'.config('horizon.domain').'/'.config('horizon.path');
 }
 
-it('menutup dashboard Horizon tanpa kredensial yang benar', function () {
-    $this->get(horizonUrl())
-        ->assertUnauthorized()
-        ->assertHeader('WWW-Authenticate');
+it('menutup dashboard Horizon untuk tamu dan mengarahkannya ke login vendor', function () {
+    $this->get(horizonUrl())->assertRedirect($this->vendorUrl('/login'));
 
-    $this->withBasicAuth('operator', 'tebakan')->get(horizonUrl())->assertUnauthorized();
-
-    $this->withBasicAuth('operator', 'rahasia-test')->get(horizonUrl())->assertOk();
+    $this->actingAs($this->createVendor(), 'vendor')
+        ->get(horizonUrl())
+        ->assertOk();
 });
 
-it('menutup dashboard Horizon sepenuhnya kalau kredensial belum dikonfigurasi, juga di lokal', function () {
+it('menutup dashboard Horizon untuk tamu juga di lingkungan lokal', function () {
     // Bawaan Horizon membuka dashboard tanpa syarat di lingkungan `local`.
     app()->detectEnvironment(fn () => 'local');
-    config(['horizon.basic_auth.password' => null]);
 
-    $this->withBasicAuth('operator', '')->get(horizonUrl())->assertForbidden();
+    $this->get(horizonUrl())->assertRedirect($this->vendorUrl('/login'));
 });
 
-it('menolak lewat gate Horizon kalau middleware basic auth tidak berjalan', function () {
-    // Lapis cadangan: kalau HorizonBasicAuth tercabut dari config/horizon.php,
-    // gate tetap menolak, termasuk di lingkungan `local`.
+it('menolak lewat gate Horizon kalau tidak ada operator vendor yang login', function () {
+    // Lapis cadangan: kalau `auth:vendor` tercabut dari config/horizon.php,
+    // gate tetap menolak, termasuk di lingkungan `local` — dan pengguna
+    // klinik di guard `web` tidak pernah dihitung.
     app()->detectEnvironment(fn () => 'local');
+    $vendor = $this->createVendor();
+    $clinicUser = new User(['name' => 'Staf', 'email' => 'staf@klinik.test']);
 
     $bare = Request::create(horizonUrl());
-    $passed = Request::create(horizonUrl());
-    $passed->attributes->set(HorizonBasicAuth::PASSED, true);
+    $clinic = Request::create(horizonUrl());
+    $clinic->setUserResolver(fn (?string $guard = null) => $guard === 'vendor' ? null : $clinicUser);
+    $operator = Request::create(horizonUrl());
+    $operator->setUserResolver(fn (?string $guard = null) => $guard === 'vendor' ? $vendor : null);
 
     expect(Horizon::check($bare))->toBeFalse()
-        ->and(Horizon::check($passed))->toBeTrue();
+        ->and(Horizon::check($clinic))->toBeFalse()
+        ->and(Horizon::check($operator))->toBeTrue();
 });
 
 it('tidak melayani Horizon dari subdomain klinik', function () {
     $tenant = $this->createTenant('klinik-melati');
 
-    $this->withBasicAuth('operator', 'rahasia-test')
+    $this->actingAs($this->createVendor(), 'vendor')
         ->get($this->tenantUrl($tenant, '/'.config('horizon.path')))
         ->assertNotFound();
 });

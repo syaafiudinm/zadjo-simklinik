@@ -47,4 +47,36 @@ enum TenantStatus: string
     {
         return $this === self::Active;
     }
+
+    /**
+     * Status yang boleh dipilih operator. `provisioning` hanya dimasuki dan
+     * ditinggalkan oleh TenantProvisioner: menandai klinik yang sudah berjalan
+     * sebagai "sedang disiapkan" akan membuat rollback provisioning
+     * menganggapnya setengah jadi dan menghapusnya.
+     *
+     * @return list<self>
+     */
+    public static function manual(): array
+    {
+        return [self::Active, self::ReadOnly, self::Suspended];
+    }
+
+    /** Apakah operator boleh memindahkan tenant dari status ini ke $to. */
+    public function canTransitionTo(self $to): bool
+    {
+        return $this !== $to
+            && in_array($this, self::manual(), true)
+            && in_array($to, self::manual(), true);
+    }
+
+    /** Penjelasan untuk operator saat memilih status. */
+    public function description(): string
+    {
+        return match ($this) {
+            self::Provisioning => 'Database klinik sedang dibuat.',
+            self::Active => 'Operasional penuh.',
+            self::ReadOnly => 'Rekam medis tetap bisa dibuka, perubahan diblokir. Gunakan ini untuk tunggakan (FR-M23.4).',
+            self::Suspended => 'Seluruh akses dihentikan, termasuk membaca rekam medis. Data tetap utuh. Jangan dipakai untuk tunggakan.',
+        };
+    }
 }

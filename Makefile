@@ -25,7 +25,9 @@ help:
 	@echo "Klinik baru:   php artisan tenant:create <slug> \"<nama>\" <email-admin>"
 	@echo "Hapus klinik:  php artisan tenant:delete <slug>   (ekspor otomatis dulu)"
 	@echo "Email lokal:   http://localhost:8025 (Mailpit)"
-	@echo "Antrian:       http://admin.simklinik.localhost:8000/horizon (lihat .env)"
+	@echo "Panel vendor:  http://admin.simklinik.localhost:8000 (lokal: operator@simklinik.test / password)"
+	@echo "Antrian:       http://admin.simklinik.localhost:8000/horizon (login panel vendor)"
+	@echo "Operator baru: php artisan vendor:user <email> --name=\"<nama>\""
 
 setup: up
 	@test -f .env || cp .env.example .env

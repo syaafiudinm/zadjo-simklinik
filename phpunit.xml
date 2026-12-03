@@ -77,8 +77,6 @@
         <env name="REDIS_QUEUE_CONNECTION" value="cache"/>
         <env name="HORIZON_REDIS_CONNECTION" value="cache"/>
         <env name="HORIZON_PREFIX" value="simklinik_test_horizon:"/>
-        <env name="HORIZON_BASIC_AUTH_USERNAME" value="operator"/>
-        <env name="HORIZON_BASIC_AUTH_PASSWORD" value="rahasia-test"/>
 
         <!-- Domain test sengaja berbeda dari domain dev, untuk membuktikan
              resolusi subdomain memang dibaca dari konfigurasi. -->

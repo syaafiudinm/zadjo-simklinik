@@ -31,8 +31,11 @@ return Application::configure(basePath: dirname(__DIR__))
             // membaca database yang salah tanpa satu pun error.
             //
             // Rute tenant lebih spesifik (punya batasan domain), jadi ia harus
-            // mendapat giliran pertama.
+            // mendapat giliran pertama. Panel vendor juga terikat domain
+            // (`admin.<domain>`), dan harus mendahului rute pusat supaya `/`
+            // di host admin menjadi panel, bukan landing page.
             Route::group([], base_path('routes/tenant.php'));
+            Route::group([], base_path('routes/vendor.php'));
             Route::group([], base_path('routes/central.php'));
         },
     )
@@ -50,10 +53,11 @@ return Application::configure(basePath: dirname(__DIR__))
             'audit.access' => LogRecordAccess::class,
         ]);
 
-        // Hanya aplikasi klinik yang punya halaman login. Di domain pusat
-        // (sampai panel vendor S1-10 ada) tamu dikembalikan ke beranda.
-        $middleware->redirectGuestsTo(fn () => tenancy()->initialized ? route('login') : '/');
-        $middleware->redirectUsersTo(fn () => tenancy()->initialized ? route('tenant.dashboard') : '/');
+        // Dua halaman login: klinik (di subdomain tenant) dan vendor (di host
+        // admin, juga menjaga Horizon). Landing page pusat tidak punya rute
+        // ber-auth, jadi di luar tenant satu-satunya tujuan adalah login vendor.
+        $middleware->redirectGuestsTo(fn () => tenancy()->initialized ? route('login') : route('vendor.login'));
+        $middleware->redirectUsersTo(fn () => tenancy()->initialized ? route('tenant.dashboard') : route('vendor.tenants.index'));
 
         // Prioritas middleware identifikasi tenant diatur di
         // App\Providers\TenancyServiceProvider: ia harus berjalan sebelum

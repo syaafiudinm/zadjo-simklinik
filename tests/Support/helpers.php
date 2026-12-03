@@ -45,6 +45,18 @@ function loginVia($test, Tenant $tenant, string $email, string $password): strin
     return $response->getCookie(config('session.cookie'), decrypt: false)->getValue();
 }
 
+const PASSWORD_VENDOR = 'RahasiaVendor1';
+
+function loginVendorVia($test, string $email = 'operator@simklinik.test', string $password = PASSWORD_VENDOR): string
+{
+    $response = $test->post($test->vendorUrl('/login'), compact('email', 'password'));
+
+    $response->assertRedirect($test->vendorUrl('/tenants'))->assertSessionHasNoErrors();
+    $test->assertAuthenticated('vendor');
+
+    return $response->getCookie(config('session.cookie'), decrypt: false)->getValue();
+}
+
 function asBrowser($test, string $sessionCookie)
 {
     $test->freshProcess();

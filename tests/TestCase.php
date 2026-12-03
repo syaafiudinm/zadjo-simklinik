@@ -6,6 +6,7 @@ namespace Tests;
 
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\VendorUser;
 use App\Services\Tenancy\TenantProvisioner;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
 use Illuminate\Support\Facades\DB;
@@ -35,6 +36,7 @@ abstract class TestCase extends BaseTestCase
         }
 
         $this->dropAllTenants();
+        $this->clearVendorTables();
         $this->flushTestCache();
     }
 
@@ -97,6 +99,21 @@ abstract class TestCase extends BaseTestCase
         return 'http://'.config('tenancy.primary_central_domain').$path;
     }
 
+    /** URL di host panel vendor (dan Horizon). Tanpa garis miring akhir untuk beranda. */
+    public function vendorUrl(string $path = '/'): string
+    {
+        return 'http://'.config('simklinik.vendor.domain').($path === '/' ? '' : $path);
+    }
+
+    public function createVendor(array $attributes = []): VendorUser
+    {
+        return VendorUser::create(array_merge([
+            'name' => 'Operator Uji',
+            'email' => 'operator@simklinik.test',
+            'password' => 'RahasiaVendor1',
+        ], $attributes));
+    }
+
     /**
      * Mensimulasikan request berikutnya datang di proses PHP yang baru.
      *
@@ -137,6 +154,21 @@ abstract class TestCase extends BaseTestCase
         // Menghapus model Tenant memicu job penghapusan database, jadi
         // database dan user MySQL-nya ikut hilang — bukan hanya barisnya.
         Tenant::all()->each->delete();
+    }
+
+    /**
+     * Tabel pusat milik panel vendor dikosongkan per test. TRUNCATE, bukan
+     * delete lewat model: jejak aktivitas menolak penghapusan di level model.
+     */
+    private function clearVendorTables(): void
+    {
+        if (! $this->centralTablesExist()) {
+            return;
+        }
+
+        $central = DB::connection(config('tenancy.database.central_connection'));
+        $central->table('vendor_activity_logs')->truncate();
+        $central->table('vendor_users')->truncate();
     }
 
     /**

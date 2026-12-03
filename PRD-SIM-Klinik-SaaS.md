@@ -260,8 +260,8 @@ Ini adalah bagian inti PRD. Setiap modul produk secara eksplisit dipetakan ke re
 
 **Requirement Fungsional**
 
-- FR-M1.1 — Input NIK 16 digit dengan validasi checksum dan format (validasi kode wilayah, tanggal lahir tertanam, jenis kelamin dari digit tanggal).
-- FR-M1.2 — Setelah NIK diinput, sistem otomatis melakukan pencarian `Patient` by NIK ke SATUSEHAT. Jika ditemukan, form terisi otomatis (nama, tanggal lahir, jenis kelamin, alamat) dan IHS ID pasien tersimpan.
+- FR-M1.1 — Input NIK 16 digit dengan validasi struktur: kode wilayah, tanggal lahir tertanam, jenis kelamin dari digit tanggal (+40 untuk perempuan), dan nomor urut. NIK **tidak punya digit checksum**; keaslian NIK hanya dapat dikonfirmasi lewat pencarian `Patient` di SATUSEHAT (FR-M1.2). Ketidakcocokan tanggal lahir/jenis kelamin hasil turunan NIK dengan data yang diisi adalah peringatan, bukan penolakan.
+- FR-M1.2 — Setelah NIK diinput, sistem otomatis melakukan pencarian `Patient` by NIK ke SATUSEHAT. Jika ditemukan, form terisi otomatis dan IHS ID pasien tersimpan. Catatan integrasi (terverifikasi di sandbox, S2-00): pencarian NIK hanya mengembalikan nomor IHS dan nama **tersamar**; tidak ada data yang bisa mengisi form. Nama diketik petugas dan dicocokkan dengan nama tersamar sebelum IHS dipasang; tanggal lahir dan jenis kelamin diturunkan dari NIK sebagai saran (`docs/satusehat-sandbox.md`).
 - FR-M1.3 — Jika tidak ditemukan, petugas mengisi manual. Sistem menandai pasien sebagai `ihs_pending` dan mencoba ulang pencarian secara terjadwal.
 - FR-M1.4 — Dukungan pasien tanpa NIK (bayi baru lahir, WNA, pasien tidak sadarkan diri) dengan identitas sementara dan penandaan wajib dilengkapi.
 - FR-M1.5 — Nomor Rekam Medis internal di-generate otomatis dengan format yang dapat dikonfigurasi per tenant.

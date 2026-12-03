@@ -7,6 +7,7 @@ use App\Http\Controllers\Tenant\Auth\AcceptInvitationController;
 use App\Http\Controllers\Tenant\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Tenant\Auth\NewPasswordController;
 use App\Http\Controllers\Tenant\Auth\PasswordResetLinkController;
+use App\Http\Controllers\Tenant\SatusehatSettingsController;
 use App\Http\Controllers\Tenant\UserController;
 use App\Http\Middleware\EnforceIdleTimeout;
 use App\Http\Middleware\EnsureTenantIsUsable;
@@ -113,5 +114,15 @@ Route::domain('{tenant}.'.$centralDomain)
             Route::get('/audit-logs', [AuditLogController::class, 'index'])
                 ->middleware('permission:audit_log.view')
                 ->name('audit-logs.index');
+
+            Route::get('/settings/satusehat', [SatusehatSettingsController::class, 'show'])
+                ->middleware('permission:satusehat.view')
+                ->name('settings.satusehat');
+            Route::put('/settings/satusehat', [SatusehatSettingsController::class, 'update'])
+                ->middleware('permission:satusehat.update')
+                ->name('settings.satusehat.update');
+            Route::post('/settings/satusehat/test', [SatusehatSettingsController::class, 'test'])
+                ->middleware('permission:satusehat.update')
+                ->name('settings.satusehat.test');
         });
     });

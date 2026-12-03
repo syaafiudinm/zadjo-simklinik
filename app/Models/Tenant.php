@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\SatusehatEnvironment;
 use App\Enums\TenantStatus;
 use App\Support\Tenancy\TenantDatabaseConfig;
 use Database\Factories\TenantFactory;
@@ -129,6 +130,40 @@ class Tenant extends BaseTenant implements TenantWithDatabase
         $setting = $this->settings->firstWhere('key', $key);
 
         return $setting?->value ?? $default;
+    }
+
+    /** @return HasMany<SatusehatCredential, $this> */
+    public function satusehatCredentials(): HasMany
+    {
+        return $this->hasMany(SatusehatCredential::class);
+    }
+
+    /** FR-M0.5 — environment SATUSEHAT yang dipakai klinik ini; bawaan staging. */
+    public function satusehatEnvironment(): SatusehatEnvironment
+    {
+        return SatusehatEnvironment::tryFrom((string) $this->setting('satusehat.environment'))
+            ?? SatusehatEnvironment::default();
+    }
+
+    /** Kredensial untuk environment aktif klinik ini, kalau sudah diisi. */
+    public function satusehatCredential(): ?SatusehatCredential
+    {
+        return $this->satusehatCredentials()
+            ->where('environment', $this->satusehatEnvironment()->value)
+            ->first();
+    }
+
+    /**
+     * Zona waktu operasional klinik. "Hari ini" untuk nomor antrian dan
+     * "tahun ini" untuk nomor rekam medis mengikuti jam dinding klinik, bukan
+     * jam server.
+     */
+    public function timezone(): string
+    {
+        $default = (string) config('simklinik.clinic_timezone');
+        $timezone = (string) $this->setting('clinic.timezone', $default);
+
+        return in_array($timezone, timezone_identifiers_list(), true) ? $timezone : $default;
     }
 
     /** FR-M21.6 — menit idle sebelum logout otomatis, dijepit ke batas aman. */

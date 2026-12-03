@@ -1,9 +1,10 @@
 # Arsitektur Sistem — SIMKlinik
 
 > Dokumen ini menggambarkan arsitektur **sebagaimana sudah dibangun** sampai
-> Sprint 1 task S1-10. Bagian yang masih rencana ditandai **⏳ Belum dibangun**
-> dan merujuk ke [PRD](../PRD-SIM-Klinik-SaaS.md) atau
-> [Sprint 1](../Sprint-1-Fondasi.md).
+> Sprint 2 task S2-03. Bagian yang masih rencana ditandai **⏳ Belum dibangun**
+> dan merujuk ke [PRD](../PRD-SIM-Klinik-SaaS.md),
+> [Sprint 1](../Sprint-1-Fondasi.md), atau
+> [Sprint 2](../Sprint-2-Pendaftaran-Antrian.md).
 >
 > Kalau dokumen ini dan kode berbeda, kode yang benar. Perbarui dokumen ini di
 > PR yang sama dengan perubahan arsitekturnya.
@@ -70,7 +71,7 @@ flowchart LR
     end
 
     mail["SMTP<br/>(lokal: Mailpit)"]
-    satusehat["SATUSEHAT<br/>⏳ belum"]
+    satusehat["SATUSEHAT<br/>FHIR R4 · OAuth2"]
 
     staf -- "HTTPS · &lt;slug&gt;.simklinik.id" --> app
     vendor -- "HTTPS · admin.simklinik.id<br/>(panel vendor, Horizon)" --> app
@@ -82,7 +83,8 @@ flowchart LR
     worker --> tenants
     worker --> mail
     app --> mail
-    worker -. "⏳ S2+" .-> satusehat
+    app -- "lookup NIK (interaktif)" --> satusehat
+    worker -. "⏳ retry IHS, Encounter (S2-08, S3)" .-> satusehat
 ```
 
 ---
@@ -331,6 +333,12 @@ Tabel panel vendor (S1-10):
 | `vendor_users` | Akun operator vendor: nama, email unik, password, `last_login_at`. Tanpa `remember_token` |
 | `vendor_activity_logs` | Jejak tindakan operator: login/gagal/kunci/keluar, klinik didaftarkan, status diubah (dari, ke, alasan). Tanpa foreign key, dengan label pelaku dan klinik, supaya jejak bertahan setelah operator atau kliniknya dihapus |
 
+Tabel integrasi (S2-01):
+
+| Tabel | Isi |
+|---|---|
+| `satusehat_credentials` | Kredensial SATUSEHAT per klinik per environment (unik `tenant_id` + `environment`): Organization ID, Client ID, Client Secret **terenkripsi**, hasil uji koneksi terakhir. FK ke `tenants`, ikut terhapus bersama klinik. Selalu dibaca lewat `tenant()->satusehatCredential()` (§13.5) |
+
 Tabel lain di pusat: `cache`, `cache_locks`, `jobs`, `job_batches`,
 `failed_jobs` (bawaan Laravel).
 
@@ -399,6 +407,15 @@ erDiagram
 Tabel lain: `password_reset_tokens`, `user_invitation_tokens`, `sessions`,
 `migrations`.
 
+Tabel Sprint 2:
+
+| Tabel | Isi | Catatan |
+|---|---|---|
+| `patients` | Identitas pasien (M1): nomor RM, NIK (unik bila ada), status identitas (`verified` / `ihs_pending` / `temporary`), nomor IHS, nama, tanggal lahir, jenis kelamin, nama ibu, alamat, telepon | `ClinicalModel`, PK UUID v7. Invarian identitas dijaga di model (§7.5) |
+| `patient_consents` | Persetujuan pemrosesan data (FR-M1.8): versi teks, metode, petugas, waktu | Append-only; perubahan = baris baru |
+| `sequences` | Penghitung bernama (`mrn:2026`, nanti antrian per poli per hari) | Atomik, tidak pernah dihapus (§7.5) |
+| `satusehat_payload_archives` | Setiap panggilan SATUSEHAT: metode, path + query tersamar, status, durasi, percobaan, badan respons bila boleh | Retensi 90 hari (§13.5). Tanpa header |
+
 Migrasi tenant ada di `database/migrations/tenant/` dan dijalankan dengan
 `php artisan tenants:migrate`. Migrasi pusat (`database/migrations/`) tidak
 pernah menyentuhnya, karena Laravel tidak memindai subfolder.
@@ -443,7 +460,11 @@ Kebijakan hak ada di `config/simklinik.php → database_grants`:
 | (bawaan) | `SELECT, INSERT, UPDATE, DELETE` |
 | `audit_logs` | `SELECT, INSERT` — append-only |
 | `migrations` | `SELECT` |
-| tabel klinis (Sprint 2) | **wajib** `SELECT, INSERT, UPDATE` — tanpa `DELETE` |
+| `patients` | `SELECT, INSERT, UPDATE` — data klinis, tanpa `DELETE` |
+| `patient_consents` | `SELECT, INSERT` — append-only |
+| `sequences` | `SELECT, INSERT, UPDATE` — nomor yang terbit tidak terbit ulang |
+| `satusehat_payload_archives` | `SELECT, INSERT, DELETE` — tidak pernah diubah; `DELETE` hanya untuk pemangkasan retensi (bukan rekam medis) |
+| tabel klinis berikutnya | **wajib** tanpa `DELETE` — `AuditTrailTest` gagal kalau model `ClinicalModel` baru lupa didaftarkan |
 
 `TenantDatabaseGrants::sync()` menerapkan kebijakan itu sebagai selisih (grant
 yang kurang, revoke yang lebih). Ia berjalan otomatis setelah setiap
@@ -471,6 +492,56 @@ itu:
    `database_grants` di commit yang sama dengan migrasinya.
 3. **Jangan `JOIN` lintas database** (misalnya ke master ICD-10 di pusat). Itu
    akan mengunci tenant ke server yang sama. Gabungkan di layer aplikasi.
+
+### 7.5 Data pasien
+
+**NIK** (`App\Support\Patients\Nik`). NIK **tidak punya digit checksum**:
+strukturnya wilayah (6) + tanggal lahir (6, +40 untuk perempuan) + nomor urut (4).
+Yang divalidasi: 16 digit, kode provinsi dikenal (termasuk empat provinsi Papua
+2022), kabupaten/kecamatan bukan `00`, tanggal valid dan tidak di masa depan,
+nomor urut bukan `0000`. Abad dipilih supaya tanggal lahir tidak di masa depan.
+Tanggal lahir dan jenis kelamin hasil turunan NIK hanya **saran**:
+ketidakcocokan dengan isian petugas adalah peringatan (data uji resmi SATUSEHAT
+pun tidak cocok). Validasi kabupaten/kecamatan menunggu master wilayah di pusat.
+
+**Invarian identitas** dijaga di `Patient::saving`, bukan hanya di form, supaya
+job, impor, dan tinker tidak bisa menyimpan keadaan mustahil:
+
+| Status | Syarat |
+|---|---|
+| `verified` | punya nomor IHS |
+| `ihs_pending` | punya NIK (untuk dicari ulang) |
+| `temporary` | tanpa NIK, alasan wajib (FR-M1.4) |
+
+**Nomor rekam medis** (`MedicalRecordNumberGenerator`, FR-M1.5). Format per klinik
+dari `tenant_settings.patient.mrn_format`, bawaan `RM-{YYYY}-{SEQ:5}`. Token:
+`{YYYY}`, `{YY}`, `{SEQ:n}` (wajib, 3–10 digit). Format bertahun mengulang
+nomor urut setiap tahun **menurut jam dinding klinik** (§7.6).
+
+**Penghitung atomik** (`App\Support\Sequence`):
+
+```sql
+INSERT INTO sequences (name, value, updated_at) VALUES (?, LAST_INSERT_ID(1), NOW())
+ON DUPLICATE KEY UPDATE value = LAST_INSERT_ID(value + 1), updated_at = NOW();
+SELECT LAST_INSERT_ID();
+```
+
+Satu pernyataan, baris dikunci MySQL selama upsert; `LAST_INSERT_ID(expr)`
+disimpan per koneksi. Diuji dengan **8 proses PHP paralel** yang masing-masing
+mengambil 5 nomor → 40 nomor unik berurutan. Versi baca-lalu-tulis gagal di
+test yang sama (uji mutasi).
+
+**Label audit pasien** hanya nomor RM, tanpa nama: halaman log audit dibaca
+`clinic_admin`, yang tidak berhak atas rekam medis (keputusan #9).
+
+### 7.6 Waktu & zona waktu
+
+Semua waktu **disimpan dalam UTC** (`config/app.php`, sengaja; `APP_TIMEZONE`
+tidak dibaca). Batas "hari ini" (nomor antrian) dan "tahun ini" (nomor RM)
+memakai `Tenant::timezone()`: `tenant_settings.clinic.timezone`, bawaan
+`CLINIC_TIMEZONE` (`Asia/Makassar`). Contoh yang diuji: 1 Januari 00.30 WITA
+adalah 31 Desember 16.30 UTC — server masih di tahun lama, klinik sudah tahun
+baru, dan nomor RM mulai lagi dari 1.
 
 ---
 
@@ -944,6 +1015,67 @@ tertinggal sebelum job pusat berjalan.
   meloloskan `VendorUser` di guard `vendor`, jadi dashboard tetap tertutup kalau
   middleware itu tercabut dari konfigurasi.
 
+### 13.5 Integrasi SATUSEHAT
+
+Catatan API yang terverifikasi (endpoint, rate limit, bentuk respons, pasien uji)
+ada di [`docs/satusehat-sandbox.md`](satusehat-sandbox.md). Endpoint di
+`config/satusehat.php`.
+
+```mermaid
+flowchart LR
+    T["tenant()->satusehatCredential()<br/>(DB pusat, secret terenkripsi)"] --> C[SatusehatClient]
+    C -->|token| P["SatusehatTokenProvider<br/>cache: satusehat:token:&lt;tenant&gt;:&lt;env&gt;:&lt;sidik client_id&gt;"]
+    P -->|POST accesstoken| O[(SATUSEHAT OAuth2)]
+    C -->|GET/POST FHIR| F[(SATUSEHAT FHIR R4)]
+    C --> A["satusehat_payload_archives<br/>(DB klinik)"]
+```
+
+**Kredensial** (FR-M0.1) diisi `clinic_admin` di Pengaturan → SATUSEHAT
+(`satusehat.view` / `satusehat.update`). Client Secret tidak pernah dikirim balik
+ke browser; Client ID ditampilkan tersamar. Perubahan kredensial dicatat di jejak
+audit klinik dengan secret disamarkan, membatalkan status terverifikasi, dan
+membuang token lama. "Uji koneksi" membaca `Organization/{organization_id}`:
+satu panggilan membuktikan SATUSEHAT terjangkau, kredensial diterima, dan
+Organization ID cocok, dengan pesan berbeda untuk tiap penyebab. Gangguan
+sementara tidak mencabut status terverifikasi.
+
+**Token** (FR-M0.2):
+
+- Kunci cache memuat **id tenant**, environment, dan sidik `client_id`, lewat
+  `Cache::store()` — sengaja tidak bergantung pada tag tenant (§4.2, §11).
+- Waktu kedaluwarsa disimpan di dalam nilai dan diperiksa dengan jam aplikasi;
+  TTL Redis hanya cadangan.
+- SATUSEHAT hanya mengizinkan **satu percobaan per menit setelah token ditolak**
+  dan memblokir pembuatan token yang terlalu sering. Karena itu kegagalan
+  di-cache 60 detik (`BACKING_OFF`), permintaan token dikunci per kredensial
+  (`Cache::lock`), dan "Uji koneksi" memakai token yang ada.
+
+**Klien** (`SatusehatClient`) — satu-satunya jalan ke SATUSEHAT:
+
+| Aturan | Implementasi |
+|---|---|
+| Hanya di konteks klinik pemilik kredensial | `forCurrentTenant()` hanya di dalam tenancy; setiap panggilan memeriksa `tenant()` = pemilik kredensial, **sebelum** mengirim atau mengarsipkan apa pun |
+| Batas waktu eksplisit | Profil `interactive` (2 s koneksi / 3 s total, tanpa retry) untuk layar petugas; `background` (3 s / 10 s, 2 retry) untuk job. Diuji dengan server HTTP lokal yang menahan 10 detik |
+| Retry | Hanya gangguan jaringan dan 5xx, backoff 250 ms × 2ⁿ; tidak untuk 4xx |
+| 401 | Token dibuang dan diminta ulang **sekali** |
+| Pesan | `SatusehatException` dengan `reason` (`invalid_credentials`, `backing_off`, `unreachable`, `unavailable`, `not_found`, `rejected`, `not_configured`) dan pesan Bahasa Indonesia; `isTransient()` memisahkan yang layak dicoba ulang |
+| Arsip | Setiap panggilan, berhasil maupun gagal, ke `satusehat_payload_archives` di database klinik. Tanpa header. Pencarian NIK diarsipkan **tanpa badan respons** dan dengan NIK tersamar (`************0001`), karena belum ada persetujuan pasien |
+| Retensi | `satusehat:prune-archives` setiap hari 02.30 WITA, 90 hari (`SATUSEHAT_ARCHIVE_RETENTION_DAYS`) |
+
+**Pencarian Patient by NIK** (terverifikasi di sandbox): hanya nomor IHS yang
+bisa dipakai — nama ikut disamarkan (`maskedName`, tidak pernah disimpan sebagai
+nama pasien), tanpa tanggal lahir/jenis kelamin/alamat. Satu NIK bisa
+mengembalikan banyak resource Patient (terukur sampai 40); hanya rekam yang
+`active: true` **dan** membawa identifier `ihs-number` yang dihitung. Nol →
+tidak ditemukan, satu → dipakai, lebih dari satu → `AMBIGUOUS`, tidak pernah
+memilih. Data sandbox bisa diubah pengguna lain, jadi S2-04 wajib mencocokkan
+nama tersamar dengan nama yang diketik sebelum memasang IHS.
+
+**Tiruan** (`FakeSatusehat`) meniru hanya host SATUSEHAT, dengan bentuk respons
+yang terekam dari sandbox: secret memuat "salah" → 401, Organization
+`tidak-ada…` → 404, sepuluh NIK pasien uji resmi ditemukan, `down()` → koneksi
+gagal. Aktif di lokal lewat `SATUSEHAT_FAKE=true`, tidak pernah di produksi.
+
 ---
 
 ## 14. Lapisan keamanan
@@ -1047,6 +1179,9 @@ Aturan:
 | `tests/Feature/RbacTest.php` | Peran bawaan, cache permission lintas tenant, 403, anti-eskalasi |
 | `tests/Feature/AuditTrailTest.php` | Append-only di level MySQL, tanpa DDL, jejak perubahan & autentikasi, hard delete klinis, akses baca, halaman audit |
 | `tests/Feature/TenantQueueTest.php` | Dispatch dari pusat, tag Horizon, token tidak di payload, `retry_after`, akses Horizon lewat login vendor |
+| `tests/Unit/NikTest.php` | Struktur NIK, termasuk sepuluh NIK pasien uji resmi sandbox |
+| `tests/Feature/SatusehatTest.php` | Token (cache, kedaluwarsa, jeda setelah ditolak, 401), klien (retry, batas waktu dengan server lambat sungguhan, arsip tersamar, penjaga konteks), pemangkasan arsip, Pengaturan → SATUSEHAT |
+| `tests/Feature/PatientTest.php` | Nomor RM (format, tahun menurut zona klinik, 8 proses paralel), larangan hapus di level MySQL, invarian identitas, NIK ganda, label audit, UUID v7 |
 | `tests/Feature/VendorPanelTest.php` | Login vendor terpisah dari login klinik, throttle, idle, daftar/detail tanpa kredensial DB, pembuatan klinik lewat job provisioning, kegagalan provisioning, perubahan status & aturannya, `vendor:user` |
 | `tests/Fixtures/` | `ClinicalNote` (model klinis tiruan) dan job tiruan |
 | `tests/Support/helpers.php` | Helper lintas berkas (login lewat cookie, worker, koneksi admin, `expectDenied`) |
@@ -1068,6 +1203,7 @@ ke sini (bukan disalin), supaya tidak ada dua versi yang menyimpang.
 | 7 | Koneksi pusat tak bisa query tabel klinis | Nama tabel berkualifikasi, `CREATE DATABASE`, `mysql.user` ditolak MySQL; tenant tidak pernah memakai kredensial admin |
 | 8 | Celah yang pernah ditemukan | Throttle login lintas klinik, cache permission spatie, role kustom, broker password di satu proses, jejak audit per klinik |
 | 9 | Panel vendor (S1-10) | Cookie vendor di klinik dan cookie klinik di panel/Horizon/landing → tamu, sesi dihapus dari store; status klinik A tidak menyentuh B; panel hanya mengirim query lewat koneksi pusat |
+| 10 | SATUSEHAT & pasien (S2) | Job lookup A/B/A di **worker Redis sungguhan** yang semula di konteks B: setiap panggilan FHIR membawa token client_id klinik pemiliknya, arsip di database pemiliknya, payload job tanpa kredensial; kunci token berbeda walau client_id sama; halaman pengaturan hanya melihat/mengubah kredensial sendiri; klien tak bisa dibuat dari pusat; pasien & nomor RM per klinik, koneksi pusat ditolak membaca `patients` |
 
 Aturan: celah isolasi baru → test di sini dulu, pastikan gagal, baru perbaiki.
 
@@ -1123,6 +1259,17 @@ Prinsip:
 > memakai `assertSessionHasNoErrors()` + `assertAuthenticated()`, bukan hanya
 > `assertRedirect()`.
 
+> Jebakan kedua (ditemukan S2-03): `expect($x)->not->toContain('DELETE', $pesan)`
+> **selalu lulus**. Argumen kedua `toContain()` adalah needle kedua, bukan pesan,
+> dan `not` atas "memuat semua needle" benar selama pesannya tidak ada di
+> `$x`. Penjaga hak `DELETE` model klinis di `AuditTrailTest` diam-diam tidak
+> pernah berbunyi sejak S1-07 sampai uji mutasi menangkapnya. Untuk pesan
+> kustom, pakai asersi yang memang menerimanya (`toBeFalse($pesan)`).
+
+> Jebakan ketiga: `fn () => Job::dispatch()` di dalam `$tenant->run()` men-dispatch
+> **setelah** tenancy berakhir (PendingDispatch dihancurkan di luar closure).
+> `TenantAwareJob` menolaknya. Selalu pakai closure berblok.
+
 ---
 
 ## 17. Lingkungan pengembangan
@@ -1156,6 +1303,7 @@ flowchart LR
 | `php artisan tenant:create <slug> "<nama>" <email> [--sync]` | Klinik baru |
 | `php artisan tenant:delete <slug> [--force]` | Ekspor + hapus |
 | `php artisan vendor:user <email> [--name=]` | Akun operator panel vendor / ganti password |
+| `php artisan satusehat:prune-archives [--days=]` | Pangkas arsip payload SATUSEHAT di semua klinik (terjadwal harian) |
 
 Port MySQL digeser ke **3307** agar tidak bentrok dengan MySQL/MariaDB XAMPP.
 
@@ -1176,6 +1324,9 @@ Variabel lingkungan penting (lihat `.env.example`):
 | `VENDOR_DOMAIN` | bawaan `admin.<CENTRAL_DOMAIN>` | bawaan (`admin.simklinik.test`) |
 | `VENDOR_IDLE_TIMEOUT` | `30` | bawaan |
 | `AUDIT_ACCESS_DEDUP_SECONDS` | `60` | `60` |
+| `SATUSEHAT_FAKE` / `SATUSEHAT_FAKE_DOWN` | `true` / `false` (sandbox sungguhan: `false`) | `false` — test memanggil `FakeSatusehat::register()` sendiri |
+| `SATUSEHAT_LOCAL_ORGANIZATION_ID` / `_CLIENT_ID` / `_CLIENT_SECRET` | kosong; isi di `.env` asli untuk sandbox | kosong. Hanya dibaca `LocalSatusehatCredentialSeeder` (local) untuk Klinik Melati — runtime selalu dari database |
+| `CLINIC_TIMEZONE` | `Asia/Makassar` | bawaan |
 
 ---
 
@@ -1183,13 +1334,15 @@ Variabel lingkungan penting (lihat `.env.example`):
 
 ```
 app/
-├── Console/Commands/        CreateTenant, DeleteTenant, UpsertVendorUser (vendor:user)
-├── Enums/                   TenantStatus (aturan akses & transisi), AuditEvent, VendorActivity
+├── Console/Commands/        CreateTenant, DeleteTenant, UpsertVendorUser (vendor:user),
+│                            PruneSatusehatArchives
+├── Enums/                   TenantStatus (aturan akses & transisi), AuditEvent, VendorActivity,
+│                            SatusehatEnvironment, IdentityStatus, Sex, ConsentMethod
 ├── Events/                  TenantProvisioned, TenantProvisioningStepCompleted
 ├── Exceptions/              TenantProvisioningException, HardDeleteForbiddenException,
-│                            TenantContextMismatchException
+│                            TenantContextMismatchException, SatusehatException, InvalidNikException
 ├── Http/
-│   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController
+│   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController, SatusehatSettingsController
 │   ├── Controllers/Vendor/  Auth/AuthenticatedSessionController, TenantController
 │   ├── Middleware/          EnsureTenantIsUsable, ScopeSessionToTenant,
 │   │                        EnforceIdleTimeout, PreventAccessFromTenantDomains,
@@ -1200,8 +1353,10 @@ app/
 │                            SendUserInvitation, SendPasswordResetLink (tenant)
 │                            ProvisionTenant, DeleteTenantDatabase (pusat)
 ├── Listeners/               AuditSecurityEvents (klinik), RecordVendorAuthActivity (vendor)
-├── Models/                  Tenant, Domain, TenantSetting, VendorUser, VendorActivityLog (pusat)
-│                            User, Polyclinic, AuditLog (tenant)
+├── Models/                  Tenant, Domain, TenantSetting, VendorUser, VendorActivityLog,
+│                            SatusehatCredential (pusat)
+│                            User, Polyclinic, AuditLog, Patient, PatientConsent,
+│                            SatusehatPayloadArchive (tenant)
 │                            ClinicalModel ← induk model klinis (S2)
 │                            Concerns/Auditable, Builders/ClinicalBuilder
 ├── Notifications/           TenantAdminInvitation, ResetPasswordNotification
@@ -1212,6 +1367,11 @@ app/
 ├── Services/Tenancy/        TenantProvisioner, TenantExporter, TenantStatusChanger
 └── Support/
     ├── Rbac/                PermissionCatalog, RoleAssignment
+    ├── Satusehat/           SatusehatClient ← satu-satunya jalan ke SATUSEHAT,
+    │                        SatusehatTokenProvider, SatusehatConnectionTester,
+    │                        FakeSatusehat, OperationOutcome, SatusehatPatient
+    ├── Patients/            Nik, MedicalRecordNumberGenerator
+    ├── Sequence.php         penghitung atomik per klinik
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
     │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules
     ├── Audit/AuditLogger.php  satu-satunya jalan menulis jejak audit klinik
@@ -1224,7 +1384,8 @@ config/       tenancy.php, permission.php, auth.php (broker invitations), horizo
 database/
 ├── migrations/              pusat
 ├── migrations/tenant/       tenant
-└── seeders/                 DatabaseSeeder → operator lokal + TenantSeeder (pusat, lokal saja)
+└── seeders/                 DatabaseSeeder → operator lokal + TenantSeeder
+                             + LocalSatusehatCredentialSeeder (pusat, lokal saja)
                              TenantDatabaseSeeder → RolesAndPermissions, Polyclinic (tenant)
 routes/       tenant.php, vendor.php, central.php, console.php
 docker/       mysql/central-user.sql (user MySQL pusat)
@@ -1274,6 +1435,14 @@ tanpa informasi baru.
 | 24 | Pengikatan sesi pusat memakai kunci `_tenant_id` yang sama, bernilai `central` | Penolakan dua arah tanpa mengubah `ScopeSessionToTenant` | Kunci sesi terpisah per sisi (tiap middleware harus tahu kunci sisi lain) |
 | 25 | Jejak vendor di pusat (`vendor_activity_logs`), bukan di jejak audit klinik | Tindakan vendor terjadi di registry pusat dan harus tetap ada walau klinik ditangguhkan atau dihapus | Menulis ke `audit_logs` setiap klinik yang disentuh |
 | 26 | Landing page tanpa daftar klinik | Siapa saja klien vendor bukan informasi publik | Daftar sementara sejak S1-03 |
+| 27 | Tidak ada server sampai sebelum data pasien sungguhan (S2-00) | Sandbox SATUSEHAT terjangkau dari laptop, ditolak di level autentikasi, bukan jaringan; panggilan hanya keluar | Membeli VPS staging sekarang; tunnel dari laptop |
+| 28 | Kredensial SATUSEHAT di pusat, dienkripsi `APP_KEY` | Sama dengan `db_password`; kunci di environment, bukan di database (PRD §8.3); rotasi lewat `APP_PREVIOUS_KEYS` tanpa mematikan integrasi | Kunci enkripsi khusus SATUSEHAT (setup & CI bertambah tanpa manfaat keamanan nyata); kredensial di database klinik (worker & panel tak bisa melihat status koneksi) |
+| 29 | Kunci token eksplisit + kedaluwarsa di dalam nilai | Tidak bergantung pada tag tenant atau jam Redis; satu token per kredensial per klinik | Cache facade dengan tag tenant; TTL Redis saja |
+| 30 | Arsip payload di database klinik; pencarian NIK tanpa badan respons | Arsip menyangkut pasien (ikut isolasi & ekspor); sebelum disimpan dan disetujui, hasil pencarian tidak layak disimpan | Arsip global di pusat; arsip semua badan respons |
+| 31 | Penghitung `INSERT … ON DUPLICATE KEY UPDATE LAST_INSERT_ID()` | Atomik dalam satu pernyataan, tanpa transaksi eksplisit, aman lintas proses | `MAX()+1`; `lockForUpdate` dalam transaksi (baris penghitung pertama tetap berebut) |
+| 32 | NIK divalidasi strukturnya; selisih tanggal lahir = peringatan | NIK tidak punya checksum; data uji resmi pun tidak cocok | Menolak NIK yang tanggalnya tidak cocok |
+| 33 | Zona waktu klinik terpisah dari `app.timezone` (UTC) | Penyimpanan UTC tetap konsisten; "hari ini" milik klinik, bisa berbeda per klinik | Mengubah `app.timezone` ke WITA |
+| 34 | Rekam IHS dipilih dari `active` + identifier `ihs-number`; lebih dari satu = ambigu | Sandbox mengembalikan sampai 40 resource per NIK, urutan tidak dijamin, dan pernah dua rekam IHS aktif untuk satu NIK | Entri pertama; rekam terbaru menurut `meta.lastUpdated` |
 
 ---
 
@@ -1298,6 +1467,13 @@ tanpa informasi baru.
 - **Timer idle di klien belum diuji otomatis** — belum ada infrastruktur test JS.
 - **Batas koneksi MySQL** (`max_connections=500` di dev) belum dihitung terhadap
   `pm.max_children` produksi (PRD §5.4 poin 5).
+- **Pencocokan nama tersamar** (S2-04) belum ada; pola penyamaran SATUSEHAT belum
+  dipastikan (`docs/satusehat-sandbox.md`). Sampai itu ada, IHS hasil pencarian
+  tidak boleh dipasang ke pasien tanpa konfirmasi.
+- **Pemilih environment SATUSEHAT** (staging/production, FR-M0.5) baru ada di
+  model (`tenant_settings.satusehat.environment`), belum di UI. Sengaja: production
+  baru relevan di paket Pra-Pilot.
+- **Master wilayah Kemendagri** belum ada; NIK divalidasi sampai provinsi.
 - **Jejak vendor belum append-only di level MySQL.** `vendor_activity_logs`
   hanya menolak update/delete di model; user MySQL pusat masih berhak penuh atas
   database pusat. Perlu user/grant per tabel seperti `audit_logs` klinik.

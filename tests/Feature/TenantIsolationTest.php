@@ -7,20 +7,28 @@ use App\Enums\TenantStatus;
 use App\Exceptions\TenantContextMismatchException;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Models\AuditLog;
+use App\Models\Patient;
 use App\Models\Polyclinic;
+use App\Models\SatusehatPayloadArchive;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\Satusehat\FakeSatusehat;
+use App\Support\Satusehat\SatusehatClient;
+use App\Support\Satusehat\SatusehatTokenProvider;
 use Illuminate\Cookie\CookieValuePrefix;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Permission\Models\Role;
+use Tests\Fixtures\Jobs\LookupPatientInSatusehat;
 use Tests\Fixtures\Jobs\RecordCentralContext;
 use Tests\Fixtures\Jobs\RenamePolyclinic;
 
@@ -41,7 +49,8 @@ use Tests\Fixtures\Jobs\RenamePolyclinic;
 |
 | Tujuh butir pertama mengikuti Sprint 1 §S1-09. Butir 8 berisi celah yang
 | pernah benar-benar ditemukan saat membangun sistem ini. Butir 9 menjaga
-| batas antara klinik dan panel vendor (S1-10).
+| batas antara klinik dan panel vendor (S1-10). Butir 10 menjaga SATUSEHAT
+| dan data pasien (Sprint 2).
 |
 */
 
@@ -669,4 +678,132 @@ it('hanya menyentuh database pusat saat melayani panel vendor', function () {
     // tenancy tidak pernah diinisialisasi.
     expect(array_values(array_unique($connections)))->toBe([config('tenancy.database.central_connection')])
         ->and(tenancy()->initialized)->toBeFalse();
+});
+
+// ─── 10. SATUSEHAT & pasien ──────────────────────────────────────────
+//
+// Risiko kritis PRD §12: data pasien klinik A terkirim dengan kredensial —
+// dan atas nama organisasi — klinik B. Kredensial hidup di database pusat
+// (satu tabel untuk semua klinik), jadi tidak ada pemisahan fisik yang
+// menolong di sini: yang menjaga adalah relasi tenant aktif, kunci cache
+// token, dan penjaga konteks di klien.
+
+it('memakai kredensial dan token klinik pemilik job SATUSEHAT, apa pun konteks terakhir worker', function () {
+    FakeSatusehat::register();
+    LookupPatientInSatusehat::$results = [];
+
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->connectSatusehat($a);
+    $this->connectSatusehat($b);
+
+    $queue = $this->queueName;
+    // Closure berblok, bukan arrow function: PendingDispatch baru men-dispatch
+    // saat dihancurkan, dan arrow function membawanya keluar dari run().
+    $dispatch = function (Tenant $tenant, string $nik) use ($queue): void {
+        $tenant->run(function () use ($nik, $queue) {
+            LookupPatientInSatusehat::dispatch($nik)->onConnection('redis')->onQueue($queue);
+        });
+    };
+    $dispatch($a, '9271060312000001');
+    $dispatch($b, '9204014804000002');
+    $dispatch($a, '9104224509000003');
+
+    // Payload job hanya membawa NIK dan identitas tenant — bukan kredensial atau token.
+    $payloads = implode('', Redis::connection(config('queue.connections.redis.connection'))
+        ->lrange('queues:'.$queue, 0, -1));
+    expect($payloads)->not->toContain('rahasia-klinik')
+        ->not->toContain('fake-')
+        ->not->toContain('org-klinik');
+
+    tenancy()->initialize($b);
+    runWorker($this);
+    if (tenancy()->initialized) {
+        tenancy()->end();
+    }
+
+    expect(failedJobs($queue))->toBeEmpty()
+        ->and(array_column(LookupPatientInSatusehat::$results, 'tenant'))->toBe(['klinik-a', 'klinik-b', 'klinik-a'])
+        // Rekam IHS yang benar untuk setiap NIK — bukan resource Patient lain
+        // ber-NIK sama yang kebetulan muncul lebih dulu.
+        ->and(array_column(LookupPatientInSatusehat::$results, 'ihs'))->toBe(['P02478375538', 'P03647103112', 'P00805884304']);
+
+    // Setiap panggilan FHIR membawa token yang diterbitkan untuk client_id
+    // klinik pemilik job.
+    $fhirTokens = collect(Http::recorded())
+        ->filter(fn ($pair) => str_contains($pair[0]->url(), '/Patient'))
+        ->map(fn ($pair) => $pair[0]->header('Authorization')[0])
+        ->values()
+        ->all();
+    expect($fhirTokens)->toBe([
+        'Bearer '.FakeSatusehat::tokenFor('client-klinik-a'),
+        'Bearer '.FakeSatusehat::tokenFor('client-klinik-b'),
+        'Bearer '.FakeSatusehat::tokenFor('client-klinik-a'),
+    ]);
+
+    // Arsip tertulis di database klinik pemiliknya.
+    $a->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(2));
+    $b->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(1));
+
+    FakeSatusehat::up();
+});
+
+it('menyimpan token SATUSEHAT setiap klinik di kunci cache terpisah', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+
+    // Client ID yang SAMA di dua klinik (mis. kredensial sandbox yang dipakai
+    // bersama untuk demo) tetap tidak berbagi token: id tenant ada di kunci.
+    $credentialA = $this->connectSatusehat($a, ['client_id' => 'client-bersama']);
+    $credentialB = $this->connectSatusehat($b, ['client_id' => 'client-bersama']);
+
+    expect(SatusehatTokenProvider::cacheKey($credentialA))->not->toBe(SatusehatTokenProvider::cacheKey($credentialB))
+        ->and(SatusehatTokenProvider::cacheKey($credentialA))->toContain($a->id)
+        ->and(SatusehatTokenProvider::cacheKey($credentialB))->toContain($b->id);
+});
+
+it('menampilkan dan mengubah hanya kredensial SATUSEHAT klinik sendiri', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->connectSatusehat($a);
+    $this->connectSatusehat($b);
+
+    $response = $this->actingAs($this->adminOf($a))
+        ->get($this->tenantUrl($a, '/settings/satusehat'))
+        ->assertInertia(fn (AssertableInertia $page) => $page->where('credential.organizationId', 'org-klinik-a'));
+
+    expect($response->getContent())->not->toContain('org-klinik-b')
+        ->not->toContain('rahasia-klinik');
+
+    $this->put($this->tenantUrl($a, '/settings/satusehat'), ['organization_id' => 'org-a-baru'])->assertSessionHasNoErrors();
+
+    expect($a->satusehatCredential()->organization_id)->toBe('org-a-baru')
+        ->and($b->satusehatCredential()->organization_id)->toBe('org-klinik-b');
+});
+
+it('tidak bisa membuat klien SATUSEHAT dari konteks pusat', function () {
+    $this->connectSatusehat($this->createTenant('klinik-a'));
+
+    expect(fn () => SatusehatClient::forCurrentTenant())->toThrow(LogicException::class, 'konteks klinik');
+});
+
+it('memisahkan pasien dan nomor rekam medis antar klinik', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+
+    // NIK yang sama boleh terdaftar di dua klinik; nomor RM masing-masing
+    // dimulai dari 1 — penghitungnya ada di database klinik sendiri.
+    $nik = '7371011508900001';
+    $rmA = $a->run(fn () => Patient::factory()->create(['nik' => $nik])->medical_record_number);
+    $rmB = $b->run(fn () => Patient::factory()->create(['nik' => $nik])->medical_record_number);
+
+    expect($rmA)->toBe($rmB)->toEndWith('-00001');
+
+    $a->run(fn () => Patient::factory()->create());
+    $a->run(fn () => expect(Patient::count())->toBe(2));
+    $b->run(fn () => expect(Patient::count())->toBe(1));
+
+    // Koneksi pusat tidak bisa membaca tabel pasien klinik mana pun.
+    $central = DB::connection(config('tenancy.database.central_connection'));
+    expectDenied(fn () => $central->select("SELECT nik FROM `{$a->db_name}`.patients"));
 });

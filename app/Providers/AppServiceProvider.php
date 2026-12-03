@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Listeners\AuditSecurityEvents;
+use App\Listeners\RecordVendorAuthActivity;
 use App\Support\QueueTimeoutGuard;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\CommandStarting;
@@ -35,6 +36,7 @@ class AppServiceProvider extends ServiceProvider
         });
 
         Event::subscribe(AuditSecurityEvents::class);
+        Event::subscribe(RecordVendorAuthActivity::class);
 
         // Worker menolak start kalau retry_after tidak lebih besar dari timeout
         // job terlama. Test hanya bisa menjaga nilai bawaan di config; `.env`

@@ -70,10 +70,27 @@ it('menjawab subdomain tak dikenal dengan halaman 404 yang menjelaskan', functio
 });
 
 it('memperlakukan subdomain yang dipesan sebagai domain pusat', function () {
-    // `admin` ada di tenancy.reserved_subdomains dan di central_domains.
+    // `admin` ada di tenancy.reserved_subdomains dan di central_domains, dan
+    // kini dilayani panel vendor — bukan dicari sebagai klinik bernama "admin".
     $this->get('http://admin.simklinik.test/')
+        ->assertRedirect('http://admin.simklinik.test/login');
+
+    $this->get('http://admin.simklinik.test/login')
         ->assertOk()
-        ->assertInertia(fn (AssertableInertia $page) => $page->component('Central/Home'));
+        ->assertInertia(fn (AssertableInertia $page) => $page->component('Vendor/Login'));
+
+    expect(tenancy()->initialized)->toBeFalse();
+});
+
+it('tidak menampilkan daftar klinik di landing page publik', function () {
+    $this->createTenant('klinik-melati');
+
+    $this->get($this->centralUrl())
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->component('Central/Home')
+            ->missing('tenants'))
+        ->assertDontSee('klinik-melati');
 });
 
 it('menolak host yang bukan domain pusat maupun subdomain tenant', function () {

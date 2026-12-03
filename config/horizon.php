@@ -28,9 +28,11 @@ return [
     |
     */
 
-    // Hanya di subdomain admin pusat. Tanpa batasan domain, `/horizon` juga
-    // terjawab di subdomain klinik mana pun.
-    'domain' => env('HORIZON_DOMAIN', 'admin.'.env('CENTRAL_DOMAIN', 'simklinik.localhost')),
+    // Hanya di host panel vendor. Tanpa batasan domain, `/horizon` juga
+    // terjawab di subdomain klinik mana pun. Dibaca dari env yang sama dengan
+    // config/simklinik.php supaya keduanya tidak pernah berpisah host: login
+    // vendor yang menjaga Horizon hanya berlaku di host itu.
+    'domain' => env('VENDOR_DOMAIN', 'admin.'.env('CENTRAL_DOMAIN', 'simklinik.localhost')),
 
     /*
     |--------------------------------------------------------------------------
@@ -87,14 +89,10 @@ return [
     |
     */
 
-    // Basic auth sampai login vendor ada (S1-10). Fail-closed: tanpa
-    // kredensial terkonfigurasi, dashboard tertutup untuk semua orang.
-    'middleware' => ['web', \App\Http\Middleware\HorizonBasicAuth::class],
-
-    'basic_auth' => [
-        'username' => env('HORIZON_BASIC_AUTH_USERNAME'),
-        'password' => env('HORIZON_BASIC_AUTH_PASSWORD'),
-    ],
+    // Login vendor yang sama dengan panel admin (S1-10). Tamu diarahkan ke
+    // halaman login vendor; sesi klinik yang dibawa ke sini dibakar. Gate di
+    // HorizonServiceProvider menolak juga kalau middleware ini tercabut.
+    'middleware' => ['web', \App\Http\Middleware\ScopeSessionToCentral::class, 'auth:vendor'],
 
     /*
     |--------------------------------------------------------------------------

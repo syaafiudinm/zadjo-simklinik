@@ -8,12 +8,11 @@ use App\Enums\TenantStatus;
 use App\Exceptions\TenantProvisioningException;
 use App\Jobs\ProvisionTenant;
 use App\Models\Tenant;
-use App\Rules\TenantSlug;
 use App\Services\Tenancy\TenantProvisioner;
+use App\Support\Tenancy\TenantRegistrationRules;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\Rule;
 
 class CreateTenant extends Command
 {
@@ -36,11 +35,11 @@ class CreateTenant extends Command
             'admin_email' => $this->argument('admin_email'),
         ];
 
-        $validator = Validator::make($input, [
-            'slug' => [new TenantSlug, Rule::unique(Tenant::class, 'slug')],
-            'name' => ['required', 'string', 'max:255'],
-            'admin_email' => ['required', 'email'],
-        ], ['slug.unique' => 'Slug [:input] sudah dipakai klinik lain.']);
+        $validator = Validator::make(
+            $input,
+            TenantRegistrationRules::rules(),
+            TenantRegistrationRules::messages(),
+        );
 
         if ($validator->fails()) {
             foreach ($validator->errors()->all() as $message) {

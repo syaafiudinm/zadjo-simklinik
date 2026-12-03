@@ -97,7 +97,8 @@ class AuditSecurityEvents
 
     /**
      * Autentikasi dan role hanya ada di dalam tenant. Event yang sama di
-     * konteks pusat (kelak: login vendor, S1-10) punya jejak auditnya sendiri.
+     * konteks pusat (login panel vendor) dicatat RecordVendorAuthActivity ke
+     * database pusat.
      */
     private function whenInTenant(callable $record): void
     {

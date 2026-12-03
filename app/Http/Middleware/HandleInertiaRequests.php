@@ -6,6 +6,7 @@ namespace App\Http\Middleware;
 
 use App\Models\Tenant;
 use App\Models\User;
+use App\Models\VendorUser;
 use App\Support\Rbac\PermissionCatalog;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
@@ -46,6 +47,10 @@ class HandleInertiaRequests extends Middleware
                 'idleTimeoutMinutes' => $tenant->idleTimeoutMinutes(),
             ] : null,
 
+            // Operator panel vendor. `null` di dalam klinik: guard vendor tidak
+            // pernah di-resolve di subdomain tenant.
+            'vendor' => fn () => $this->vendor($request),
+
             'flash' => [
                 'status' => fn () => $request->session()->get('status'),
                 'success' => fn () => $request->session()->get('success'),
@@ -63,7 +68,11 @@ class HandleInertiaRequests extends Middleware
      */
     private function auth(Request $request): array
     {
-        $user = $request->user();
+        // Pengguna klinik hanya ada di database klinik. Di konteks pusat guard
+        // `web` tidak boleh di-resolve sama sekali: cookie klinik yang dibawa
+        // ke host pusat akan membuatnya mencari tabel `users` di database
+        // pusat — tabel yang tidak ada dan tidak boleh ada di sana.
+        $user = tenancy()->initialized ? $request->user() : null;
 
         if (! $user instanceof User) {
             return ['user' => null, 'permissions' => [], 'roles' => []];
@@ -80,6 +89,27 @@ class HandleInertiaRequests extends Middleware
                 'name' => $role,
                 'label' => PermissionCatalog::roleLabel($role),
             ])->values(),
+        ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function vendor(Request $request): ?array
+    {
+        if (tenancy()->initialized) {
+            return null;
+        }
+
+        $user = $request->user('vendor');
+
+        if (! $user instanceof VendorUser) {
+            return null;
+        }
+
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'idleTimeoutMinutes' => (int) config('simklinik.vendor.idle_timeout_minutes'),
         ];
     }
 }

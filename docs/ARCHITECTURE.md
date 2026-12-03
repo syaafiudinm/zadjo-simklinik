@@ -1,7 +1,7 @@
 # Arsitektur Sistem — SIMKlinik
 
 > Dokumen ini menggambarkan arsitektur **sebagaimana sudah dibangun** sampai
-> Sprint 1 task S1-09. Bagian yang masih rencana ditandai **⏳ Belum dibangun**
+> Sprint 1 task S1-10. Bagian yang masih rencana ditandai **⏳ Belum dibangun**
 > dan merujuk ke [PRD](../PRD-SIM-Klinik-SaaS.md) atau
 > [Sprint 1](../Sprint-1-Fondasi.md).
 >
@@ -73,7 +73,7 @@ flowchart LR
     satusehat["SATUSEHAT<br/>⏳ belum"]
 
     staf -- "HTTPS · &lt;slug&gt;.simklinik.id" --> app
-    vendor -- "artisan tenant:*" --> app
+    vendor -- "HTTPS · admin.simklinik.id<br/>(panel vendor, Horizon)" --> app
     app --> central
     app --> tenants
     app --> redis
@@ -99,7 +99,7 @@ flowchart LR
 | Database | MySQL 8.4 | Bukan MariaDB — perilaku JSON/CTE/indeks berbeda |
 | Cache, sesi, antrian | Redis 7 | Client `predis` di dev, `phpredis` direkomendasikan di produksi |
 | Otorisasi | `spatie/laravel-permission` v8 | Tabelnya di database tenant |
-| Antrian | Laravel Horizon 5 | Dashboard di `admin.<domain>/horizon`, basic auth |
+| Antrian | Laravel Horizon 5 | Dashboard di `admin.<domain>/horizon`, login vendor |
 | Email lokal | Mailpit | |
 | Testing | Pest 4 | Melawan MySQL & Redis sungguhan |
 
@@ -147,13 +147,16 @@ membuat koneksi pusat tidak bisa menjangkau tabel klinis (§7.3).
 | Host | Konteks | Dilayani oleh |
 |---|---|---|
 | `simklinik.localhost` / `simklinik.id` | Pusat | `routes/central.php` |
-| `admin.simklinik.*` | Pusat (subdomain dipesan) | `routes/central.php`, dashboard Horizon `/horizon` |
+| `admin.simklinik.*` | Pusat (subdomain dipesan) | Panel vendor `routes/vendor.php`, dashboard Horizon `/horizon` |
 | `<slug>.simklinik.*` | Tenant | `routes/tenant.php` |
 | Host lain | — | 404 "Klinik tidak ditemukan" |
 
 Domain dibaca dari env `CENTRAL_DOMAIN` dan `CENTRAL_DOMAINS`. Subdomain yang
 dipesan (`admin`, `www`, `api`, `horizon`, dll.) ada di
-`config/tenancy.php → reserved_subdomains`.
+`config/tenancy.php → reserved_subdomains`. Host panel vendor dan Horizon dibaca
+dari `VENDOR_DOMAIN` (bawaan `admin.<CENTRAL_DOMAIN>`) oleh **kedua** berkas
+konfigurasi (`simklinik.vendor.domain`, `horizon.domain`), supaya keduanya tidak
+pernah berpisah host.
 
 Di lokal dipakai `.localhost`, karena Chrome, Safari, dan Firefox meresolvenya ke
 127.0.0.1 tanpa dnsmasq atau `/etc/hosts`.
@@ -166,9 +169,11 @@ Route::domain('{tenant}.'.$centralDomain)
     ->where(['tenant' => "(?!(?:admin|www|…)\\.)".TenantSlug::PATTERN])
 ```
 
-- Rute **tenant** didaftarkan **lebih dulu** (`bootstrap/app.php`) dan dibatasi
-  pola domain. Kalau urutannya dibalik, `/` di subdomain klinik akan dilayani
-  landing page pusat tanpa satu pun error.
+- Urutan pendaftaran (`bootstrap/app.php`): **tenant → vendor → pusat**. Rute
+  tenant dibatasi pola domain; kalau urutannya dibalik, `/` di subdomain klinik
+  akan dilayani landing page pusat tanpa satu pun error. Rute vendor dibatasi
+  ke satu host (`admin.<domain>`) dan harus mendahului rute pusat supaya `/` di
+  host admin menjadi panel, bukan landing page.
 - Rute **pusat** tidak dibatasi domain (supaya nama rutenya unik dan bisa
   di-cache), tetapi dijaga `PreventAccessFromTenantDomains`.
 - Parameter `{tenant}` dibuang dari rute oleh `EnsureTenantIsUsable`, dan diisi
@@ -192,8 +197,23 @@ Route::domain('{tenant}.'.$centralDomain)
 | GET/POST | `/users/create`, `/users` | `users.create`, `users.store` | auth, idle, `permission:user.create` + policy |
 | GET | `/audit-logs` | `audit-logs.index` | auth, idle, `permission:audit_log.view` |
 
-Rute pusat: `GET /` (`central.home`), `GET /up` (health check), dan dashboard
-Horizon di `admin.<domain>/horizon` (dibatasi domain, basic auth).
+Rute pusat: `GET /` (`central.home`, landing publik tanpa daftar klinik) dan
+`GET /up` (health check).
+
+Rute panel vendor, hanya di `admin.<domain>` (`routes/vendor.php`). Semua rute
+melewati `ScopeSessionToCentral` (§9.3):
+
+| Metode | Path | Nama | Proteksi |
+|---|---|---|---|
+| GET/POST | `/login` | `vendor.login`, `vendor.login.store` | `guest:vendor`, throttle per (email, IP) |
+| GET | `/` | `vendor.home` → `/tenants` | `auth:vendor`, idle |
+| GET | `/session/heartbeat` | `vendor.session.heartbeat` | `auth:vendor`, idle |
+| POST | `/logout` | `vendor.logout` | `auth:vendor`, idle |
+| GET | `/tenants` | `vendor.tenants.index` | `auth:vendor`, idle |
+| GET/POST | `/tenants/create`, `/tenants` | `vendor.tenants.create`, `vendor.tenants.store` | `auth:vendor`, idle |
+| GET | `/tenants/{slug}` | `vendor.tenants.show` | `auth:vendor`, idle |
+| PUT | `/tenants/{slug}/status` | `vendor.tenants.status` | `auth:vendor`, idle |
+| GET | `/horizon/*` | (Horizon) | `ScopeSessionToCentral`, `auth:vendor` + gate Horizon |
 
 Middleware tambahan yang bisa dipasang di rute: `audit.access:<parameter>` untuk
 mencatat akses baca rekam medis (§12.3).
@@ -303,6 +323,13 @@ erDiagram
         json value
     }
 ```
+
+Tabel panel vendor (S1-10):
+
+| Tabel | Isi |
+|---|---|
+| `vendor_users` | Akun operator vendor: nama, email unik, password, `last_login_at`. Tanpa `remember_token` |
+| `vendor_activity_logs` | Jejak tindakan operator: login/gagal/kunci/keluar, klinik didaftarkan, status diubah (dari, ke, alasan). Tanpa foreign key, dengan label pelaku dan klinik, supaya jejak bertahan setelah operator atau kliniknya dihapus |
 
 Tabel lain di pusat: `cache`, `cache_locks`, `jobs`, `job_batches`,
 `failed_jobs` (bawaan Laravel).
@@ -466,8 +493,21 @@ stateDiagram-v2
     suspended --> [*]: tenant:delete
 ```
 
-⏳ Perubahan status lewat UI menyusul di panel vendor (S1-10). Saat ini
-perubahan dilakukan lewat tinker.
+Perubahan status hanya lewat `TenantStatusChanger` (dipanggil panel vendor):
+
+- Hanya `active`, `read_only`, dan `suspended` yang bisa dipilih operator
+  (`TenantStatus::manual()`, `canTransitionTo()`). `provisioning` hanya dimasuki
+  dan ditinggalkan `TenantProvisioner`. Menandai klinik yang sudah berjalan
+  sebagai `provisioning` akan membuat rollback menganggapnya setengah jadi dan
+  menghapusnya.
+- Baris tenant dibaca ulang dengan `lockForUpdate()` sebelum diubah. Status yang
+  tampil di layar operator bisa sudah basi.
+- Alasan wajib diisi (min. 10 karakter) dan dicatat ke `vendor_activity_logs`
+  bersama status lama dan baru.
+- Berlaku pada request klinik berikutnya. Resolver tenant tidak di-cache, dan
+  `EnsureTenantIsUsable` membaca status dari baris tenant di setiap request.
+- UI menjelaskan bahwa tunggakan memakai `read_only`, bukan `suspended`
+  (FR-M23.4), dan meminta konfirmasi sebelum menangguhkan.
 
 ### 8.2 Provisioning
 
@@ -510,6 +550,14 @@ sequenceDiagram
     W2->>Mail: TenantAdminInvitation
     Cmd-->>Op: alamat, admin, database, durasi
 ```
+
+Panel vendor memakai jalur yang sama: `register()` di request, lalu
+`ProvisionTenant::dispatch()`. Validasinya satu sumber dengan `tenant:create`
+(`TenantRegistrationRules`). Karena provisioning yang gagal menghapus baris
+tenantnya sendiri, slug yang didaftarkan dari sebuah sesi panel dipantau di
+sesi itu. Pesan kegagalan dari cache (lihat di bawah) ditampilkan sekali di
+daftar klinik. Dengan antrian `sync`, kegagalan terlempar langsung ke request
+dan dikembalikan sebagai pesan error.
 
 Langkah-langkahnya (`TenantProvisioner::STEPS`): `create_database` → `migrate` →
 `seed` → `create_admin` → `send_invitation` → `activate`. `ProvisionTenant`
@@ -623,6 +671,37 @@ sebagai tamu, lalu kejadian itu dicatat sebagai warning di log.
 > paket menjawab 403 tetapi membiarkan sesi utuh. Halaman 403 lalu me-resolve
 > user dari sesi itu, sehingga identitas user ber-id sama di klinik lain bocor
 > lewat props Inertia.
+
+### 9.3 Login panel vendor
+
+Operator vendor **bukan** pengguna klinik. Mereka tidak punya akun di database
+klinik mana pun (PRD §4.2), dan staf klinik tidak bisa masuk ke panel.
+
+| Aspek | Implementasi |
+|---|---|
+| Guard / provider | `vendor` (sesi) → `App\Models\VendorUser` di tabel pusat `vendor_users` |
+| Host | Hanya `admin.<domain>`; rute terikat domain, cookie terikat host |
+| Login | `VendorLoginRequest`, pesan generik, throttle 5/60 detik per (email, IP) dengan ruang kunci `vendor-login:` |
+| Akun | Tanpa pendaftaran atau reset lewat web. `php artisan vendor:user <email>` membuat akun atau mengganti password-nya. Lokal: `operator@simklinik.test` / `password` dari `DatabaseSeeder` |
+| Idle timeout | `EnforceIdleTimeout:vendor`, bawaan 30 menit (`VENDOR_IDLE_TIMEOUT`), plus `useIdleLogout` di `VendorLayout` |
+| Jejak | `RecordVendorAuthActivity` mencatat event guard `vendor` ke `vendor_activity_logs`. Event guard `web` tetap ke jejak audit klinik (`AuditSecurityEvents`) |
+
+**Pengikatan sesi dua arah.** `ScopeSessionToCentral` menandai sesi di host
+admin dengan kunci yang sama dengan `ScopeSessionToTenant` (`_tenant_id`),
+bernilai `central`:
+
+```mermaid
+flowchart LR
+    V["Cookie panel vendor<br/>_tenant_id = central"] -->|dibawa ke klinik A| T[ScopeSessionToTenant]
+    T -->|"central ≠ A → bakar"| G1[Tamu klinik A]
+    K["Cookie klinik A<br/>_tenant_id = A"] -->|dibawa ke host admin| C[ScopeSessionToCentral]
+    C -->|"A ≠ central → bakar"| G2[Tamu panel vendor]
+```
+
+Middleware tenant tidak perlu diubah sama sekali. Selain itu,
+`HandleInertiaRequests` tidak pernah me-resolve guard `web` di luar tenancy.
+Landing page pusat tidak punya penjaga sesi sendiri, dan guard `web` di sana
+akan mencari tabel `users` di database pusat.
 
 ---
 
@@ -859,10 +938,11 @@ tertinggal sebelum job pusat berjalan.
   tidak kita tulis sendiri.
 - Baris audit dari worker bertanda kanal `queue` dan membawa `request_id`
   request pemicunya.
-- Dashboard Horizon hanya di `admin.<domain>/horizon`, dengan basic auth
-  **fail-closed** (kredensial kosong berarti tertutup, termasuk di `local`,
-  berbeda dengan bawaan Horizon). Gate Horizon juga menolak kalau middleware
-  basic auth tercabut dari konfigurasi.
+- Dashboard Horizon hanya di `admin.<domain>/horizon`, dijaga **login
+  vendor** (`auth:vendor`). Tamu diarahkan ke login panel, juga di `local`,
+  berbeda dengan bawaan Horizon. Gate Horizon (`HorizonServiceProvider`) hanya
+  meloloskan `VendorUser` di guard `vendor`, jadi dashboard tetap tertutup kalau
+  middleware itu tercabut dari konfigurasi.
 
 ---
 
@@ -889,9 +969,14 @@ tertinggal sebelum job pusat berjalan.
 | Token akun terlihat di dashboard antrian | Token dibuat di dalam worker, tidak pernah di payload |
 | Enumerasi staf lewat waktu respons | Lupa password selalu hanya men-dispatch job |
 | Job berjalan ganda | `retry_after` > timeout terlama, ditegakkan saat worker start |
-| Dashboard antrian terbuka | Horizon di domain admin, basic auth fail-closed |
+| Dashboard antrian terbuka | Horizon di domain admin, login vendor + gate yang hanya menerima `VendorUser` |
+| Staf klinik masuk ke panel vendor (atau sebaliknya) | Guard, provider, dan tabel pengguna terpisah; rute panel terikat host admin |
+| Cookie dipindah antara panel vendor dan klinik | `ScopeSessionToCentral` ↔ `ScopeSessionToTenant` membakar sesi milik sisi lain |
+| Panel vendor membaca data klinis | Panel hanya memakai koneksi pusat (diuji: tak satu pun query lewat koneksi lain); koneksi pusat tidak berhak atas database klinik |
+| Daftar klien terbaca publik | Landing page tidak lagi menampilkan registry tenant |
+| Status klinik diubah tanpa jejak | `TenantStatusChanger` wajib alasan, mencatat pelaku dan status lama/baru |
 
-⏳ Belum ada: 2FA (FR-M21.5), enkripsi arsip ekspor,
+⏳ Belum ada: 2FA (FR-M21.5, termasuk operator vendor), enkripsi arsip ekspor,
 TLS/HTTPS di staging (S1-11), dan pemeriksaan password bocor
 (`uncompromised()` sengaja dimatikan karena memanggil API eksternal).
 
@@ -909,10 +994,12 @@ resources/js/
 │   └── utils.ts            cn()
 ├── Layouts/
 │   ├── AppShell.tsx        header, navigasi berbasis permission, banner read-only, flash
-│   └── GuestLayout.tsx     halaman login/reset/undangan
+│   ├── GuestLayout.tsx     halaman login/reset/undangan
+│   └── VendorLayout.tsx    panel vendor: navigasi Klinik/Antrian, idle logout operator
 ├── Components/             StatusBadge, Flash, ui/Button, ui/Field
 └── Pages/
-    ├── Central/Home.tsx
+    ├── Central/Home.tsx    landing publik, tanpa daftar klinik
+    ├── Vendor/{Login}.tsx, Vendor/Tenants/{Index,Create,Show}.tsx
     ├── Tenant/Dashboard.tsx
     ├── Auth/{Login,ForgotPassword,ResetPassword}.tsx
     ├── Users/{Index,Create}.tsx
@@ -927,6 +1014,7 @@ resources/js/
   appName: string
   auth: { user: User | null; permissions: string[]; roles: {name, label}[] }
   tenant: { slug, name, status, statusLabel, readOnly, idleTimeoutMinutes } | null
+  vendor: { id, name, email, idleTimeoutMinutes } | null   // hanya di host admin
   flash: { status, success, error }
 }
 ```
@@ -937,7 +1025,11 @@ Aturan:
   prop bersama, sehingga penanda `readOnly` dan banner peringatannya akan hilang
   diam-diam.
 - Link dan form memakai path relatif (`/users`), bukan Ziggy. Host sudah
-  menentukan tenant.
+  menentukan tenant (atau panel vendor).
+- Panel vendor memakai `/logout` dan `/session/heartbeat` dengan path yang sama
+  dengan aplikasi klinik, supaya `useIdleLogout` bekerja di keduanya.
+- Daftar dan detail klinik di panel me-*poll* (`usePoll`, 2 detik) hanya selama
+  ada klinik berstatus `provisioning`.
 
 ---
 
@@ -954,7 +1046,8 @@ Aturan:
 | `tests/Feature/TenantAuthTest.php` | Login lintas tenant, replay cookie, throttle, idle, reset, undangan |
 | `tests/Feature/RbacTest.php` | Peran bawaan, cache permission lintas tenant, 403, anti-eskalasi |
 | `tests/Feature/AuditTrailTest.php` | Append-only di level MySQL, tanpa DDL, jejak perubahan & autentikasi, hard delete klinis, akses baca, halaman audit |
-| `tests/Feature/TenantQueueTest.php` | Dispatch dari pusat, tag Horizon, token tidak di payload, `retry_after`, akses Horizon |
+| `tests/Feature/TenantQueueTest.php` | Dispatch dari pusat, tag Horizon, token tidak di payload, `retry_after`, akses Horizon lewat login vendor |
+| `tests/Feature/VendorPanelTest.php` | Login vendor terpisah dari login klinik, throttle, idle, daftar/detail tanpa kredensial DB, pembuatan klinik lewat job provisioning, kegagalan provisioning, perubahan status & aturannya, `vendor:user` |
 | `tests/Fixtures/` | `ClinicalNote` (model klinis tiruan) dan job tiruan |
 | `tests/Support/helpers.php` | Helper lintas berkas (login lewat cookie, worker, koneksi admin, `expectDenied`) |
 
@@ -974,6 +1067,7 @@ ke sini (bukan disalin), supaya tidak ada dua versi yang menyimpang.
 | 6 | Migrasi baru di semua tenant | Migrasi sementara terpasang di tiga tenant **dan** tenant yang dibuat sesudahnya, dengan hak runtime tersinkron; kegagalan di satu tenant melempar keras dan tuntas setelah dijalankan ulang |
 | 7 | Koneksi pusat tak bisa query tabel klinis | Nama tabel berkualifikasi, `CREATE DATABASE`, `mysql.user` ditolak MySQL; tenant tidak pernah memakai kredensial admin |
 | 8 | Celah yang pernah ditemukan | Throttle login lintas klinik, cache permission spatie, role kustom, broker password di satu proses, jejak audit per klinik |
+| 9 | Panel vendor (S1-10) | Cookie vendor di klinik dan cookie klinik di panel/Horizon/landing → tamu, sesi dihapus dari store; status klinik A tidak menyentuh B; panel hanya mengirim query lewat koneksi pusat |
 
 Aturan: celah isolasi baru → test di sini dulu, pastikan gagal, baru perbaiki.
 
@@ -1061,6 +1155,7 @@ flowchart LR
 | `make tenants` | Daftar tenant & alamatnya |
 | `php artisan tenant:create <slug> "<nama>" <email> [--sync]` | Klinik baru |
 | `php artisan tenant:delete <slug> [--force]` | Ekspor + hapus |
+| `php artisan vendor:user <email> [--name=]` | Akun operator panel vendor / ganti password |
 
 Port MySQL digeser ke **3307** agar tidak bentrok dengan MySQL/MariaDB XAMPP.
 
@@ -1078,7 +1173,8 @@ Variabel lingkungan penting (lihat `.env.example`):
 | `MAIL_MAILER` | smtp → Mailpit | array |
 | `REDIS_QUEUE_RETRY_AFTER` | `240` | bawaan config |
 | `REDIS_QUEUE_CONNECTION` / `HORIZON_REDIS_CONNECTION` | `default` | `cache` (DB 15) |
-| `HORIZON_BASIC_AUTH_USERNAME` / `_PASSWORD` | `operator` / `ganti-di-produksi` | `operator` / `rahasia-test` |
+| `VENDOR_DOMAIN` | bawaan `admin.<CENTRAL_DOMAIN>` | bawaan (`admin.simklinik.test`) |
+| `VENDOR_IDLE_TIMEOUT` | `30` | bawaan |
 | `AUDIT_ACCESS_DEDUP_SECONDS` | `60` | `60` |
 
 ---
@@ -1087,23 +1183,24 @@ Variabel lingkungan penting (lihat `.env.example`):
 
 ```
 app/
-├── Console/Commands/        CreateTenant, DeleteTenant
-├── Enums/                   TenantStatus (aturan akses), AuditEvent
+├── Console/Commands/        CreateTenant, DeleteTenant, UpsertVendorUser (vendor:user)
+├── Enums/                   TenantStatus (aturan akses & transisi), AuditEvent, VendorActivity
 ├── Events/                  TenantProvisioned, TenantProvisioningStepCompleted
 ├── Exceptions/              TenantProvisioningException, HardDeleteForbiddenException,
 │                            TenantContextMismatchException
 ├── Http/
 │   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController
+│   ├── Controllers/Vendor/  Auth/AuthenticatedSessionController, TenantController
 │   ├── Middleware/          EnsureTenantIsUsable, ScopeSessionToTenant,
 │   │                        EnforceIdleTimeout, PreventAccessFromTenantDomains,
 │   │                        HandleInertiaRequests, AssignRequestId, LogRecordAccess,
-│   │                        HorizonBasicAuth
-│   └── Requests/Auth/       LoginRequest
+│   │                        ScopeSessionToCentral
+│   └── Requests/            Auth/LoginRequest, Vendor/VendorLoginRequest
 ├── Jobs/                    TenantAwareJob ← induk job klinik
 │                            SendUserInvitation, SendPasswordResetLink (tenant)
 │                            ProvisionTenant, DeleteTenantDatabase (pusat)
-├── Listeners/               AuditSecurityEvents
-├── Models/                  Tenant, Domain, TenantSetting (pusat)
+├── Listeners/               AuditSecurityEvents (klinik), RecordVendorAuthActivity (vendor)
+├── Models/                  Tenant, Domain, TenantSetting, VendorUser, VendorActivityLog (pusat)
 │                            User, Polyclinic, AuditLog (tenant)
 │                            ClinicalModel ← induk model klinis (S2)
 │                            Concerns/Auditable, Builders/ClinicalBuilder
@@ -1112,12 +1209,13 @@ app/
 ├── Providers/               TenancyServiceProvider  ← pusat semua kabel tenancy
 │                            HorizonServiceProvider, AppServiceProvider
 ├── Rules/TenantSlug.php
-├── Services/Tenancy/        TenantProvisioner, TenantExporter
+├── Services/Tenancy/        TenantProvisioner, TenantExporter, TenantStatusChanger
 └── Support/
     ├── Rbac/                PermissionCatalog, RoleAssignment
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
-    │                        TenantDatabaseGrants, UuidV7Generator
-    ├── Audit/AuditLogger.php  satu-satunya jalan menulis jejak audit
+    │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules
+    ├── Audit/AuditLogger.php  satu-satunya jalan menulis jejak audit klinik
+    ├── Audit/VendorActivityLogger.php  satu-satunya jalan menulis jejak vendor
     ├── QueueTimeoutGuard.php
     └── ForbiddenMessage.php
 
@@ -1126,9 +1224,9 @@ config/       tenancy.php, permission.php, auth.php (broker invitations), horizo
 database/
 ├── migrations/              pusat
 ├── migrations/tenant/       tenant
-└── seeders/                 DatabaseSeeder → TenantSeeder (pusat, lokal saja)
+└── seeders/                 DatabaseSeeder → operator lokal + TenantSeeder (pusat, lokal saja)
                              TenantDatabaseSeeder → RolesAndPermissions, Polyclinic (tenant)
-routes/       tenant.php, central.php, console.php
+routes/       tenant.php, vendor.php, central.php, console.php
 docker/       mysql/central-user.sql (user MySQL pusat)
 .github/      workflows/tests.yml (lint → isolasi → suite lengkap)
 ```
@@ -1138,7 +1236,7 @@ docker/       mysql/central-user.sql (user MySQL pusat)
 | Model | Koneksi | Cara |
 |---|---|---|
 | `Tenant`, `Domain` | pusat | trait `CentralConnection` dari paket |
-| `TenantSetting` | pusat | trait `CentralConnection` |
+| `TenantSetting`, `VendorUser`, `VendorActivityLog` | pusat | trait `CentralConnection` |
 | `User`, `Polyclinic`, `AuditLog`, `Role`, `Permission` | tenant | koneksi default (ditukar bootstrapper) |
 
 ---
@@ -1168,10 +1266,14 @@ tanpa informasi baru.
 | 16 | Akses baca dicatat per rekam medis yang dibuka + deduplikasi 60 detik | Menjawab pertanyaan sengketa tanpa membanjiri log | Mencatat setiap baris daftar; tanpa deduplikasi |
 | 17 | `TenantAwareJob` memverifikasi, bukan memindahkan konteks | Model di properti job mungkin sudah di-restore dari database yang salah | Menginisialisasi ulang tenancy di `handle()` |
 | 18 | Token dibuat di dalam worker | Payload terlihat di Horizon; vendor tidak boleh bisa mengambil alih akun klinik | Notifikasi ter-queue biasa yang membawa token |
-| 19 | Basic auth fail-closed untuk Horizon sampai S1-10 | Dashboard memuat identitas pengguna klinik | Gate bawaan Horizon (terbuka tanpa syarat di `local`) |
+| 19 | Horizon dijaga login vendor (sebelum S1-10: basic auth fail-closed) | Dashboard memuat identitas pengguna klinik; satu identitas operator untuk panel dan antrian, tercatat di jejak vendor | Gate bawaan Horizon (terbuka tanpa syarat di `local`); basic auth bersama tanpa jejak siapa yang masuk |
 | 20 | Koneksi pusat berhak terbatas, admin server lewat `tenancy_admin` | Butir 7 S1-09 dan PRD §4.2 harus benar di level database, bukan konvensi | Satu user root untuk semua koneksi |
 | 21 | Satu berkas isolasi, test dipindahkan bukan disalin | Satu sumber bukti; tidak ada dua versi yang menyimpang | Test isolasi tersebar per fitur |
 | 22 | GitHub Actions dengan isolasi sebagai job gerbang | Remote repo di GitHub; suite lengkap tidak berarti di atas isolasi yang bocor | Satu job untuk semua test |
+| 23 | Operator vendor di tabel pusat sendiri dengan guard `vendor` | Vendor adalah Prosesor (PRD §4.2): tidak punya akun di klinik, dan staf klinik tidak bisa masuk ke panel | Peran `super_admin` di tabel `users` tenant; satu tabel pengguna global |
+| 24 | Pengikatan sesi pusat memakai kunci `_tenant_id` yang sama, bernilai `central` | Penolakan dua arah tanpa mengubah `ScopeSessionToTenant` | Kunci sesi terpisah per sisi (tiap middleware harus tahu kunci sisi lain) |
+| 25 | Jejak vendor di pusat (`vendor_activity_logs`), bukan di jejak audit klinik | Tindakan vendor terjadi di registry pusat dan harus tetap ada walau klinik ditangguhkan atau dihapus | Menulis ke `audit_logs` setiap klinik yang disentuh |
+| 26 | Landing page tanpa daftar klinik | Siapa saja klien vendor bukan informasi publik | Daftar sementara sejak S1-03 |
 
 ---
 
@@ -1181,7 +1283,6 @@ tanpa informasi baru.
 
 | Task | Dampak ke arsitektur |
 |---|---|
-| **S1-10** Panel vendor | Login vendor terpisah di `admin.simklinik.*`; ubah status tenant lewat UI; Horizon pindah dari basic auth ke login vendor |
 | **S1-11** Staging | Nginx + PHP-FPM, wildcard TLS via DNS-01, supervisor worker |
 
 ### Utang teknis & risiko terbuka
@@ -1197,7 +1298,14 @@ tanpa informasi baru.
 - **Timer idle di klien belum diuji otomatis** — belum ada infrastruktur test JS.
 - **Batas koneksi MySQL** (`max_connections=500` di dev) belum dihitung terhadap
   `pm.max_children` produksi (PRD §5.4 poin 5).
-- **Perubahan status tenant** belum punya jalur resmi selain tinker.
+- **Jejak vendor belum append-only di level MySQL.** `vendor_activity_logs`
+  hanya menolak update/delete di model; user MySQL pusat masih berhak penuh atas
+  database pusat. Perlu user/grant per tabel seperti `audit_logs` klinik.
+- **Belum ada 2FA untuk operator vendor**, padahal panel bisa menangguhkan klinik.
+  Wajib sebelum ada klinik nyata.
+- **Panel vendor belum punya:** penghapusan klinik (masih `tenant:delete`),
+  dashboard kesehatan tenant (FR-M23.2), langganan (FR-M23.3), dan paginasi
+  daftar klinik.
 - **Jejak audit belum tahan terhadap admin MySQL.** Hak per tabel menahan
   aplikasi, tetapi root database masih bisa mengubah baris. Rencana: rantai hash
   (setiap baris memuat hash baris sebelumnya) supaya perubahan terdeteksi.
@@ -1217,5 +1325,4 @@ tanpa informasi baru.
 - **`tenants:migrate` berhenti di tenant pertama yang gagal**; tenant sesudahnya
   tertinggal sampai dijalankan ulang. Skrip deploy (S1-11) harus menghentikan
   rilis pada kode keluar bukan nol.
-- **Proteksi branch `main`** (required status checks) belum dipasang di GitHub.
 - **Notifikasi job gagal** ke operator (Horizon) belum dikonfigurasi.

@@ -80,6 +80,12 @@
 
         <!-- Domain test sengaja berbeda dari domain dev, untuk membuktikan
              resolusi subdomain memang dibaca dari konfigurasi. -->
+        <!-- Test tidak pernah menyentuh SATUSEHAT sungguhan, apa pun isi .env:
+             test yang butuh SATUSEHAT memasang FakeSatusehat sendiri. -->
+        <env name="SATUSEHAT_FAKE" value="false"/>
+        <env name="SATUSEHAT_LOCAL_ORGANIZATION_ID" value=""/>
+        <env name="SATUSEHAT_LOCAL_CLIENT_ID" value=""/>
+        <env name="SATUSEHAT_LOCAL_CLIENT_SECRET" value=""/>
         <env name="APP_URL" value="http://simklinik.test"/>
         <env name="CENTRAL_DOMAIN" value="simklinik.test"/>
         <env name="CENTRAL_DOMAINS" value="simklinik.test,admin.simklinik.test"/>

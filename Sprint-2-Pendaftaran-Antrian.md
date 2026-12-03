@@ -231,7 +231,7 @@ Validasi kode wilayah tingkat kecamatan butuh master wilayah Kemendagri (~7.000 
 - Halaman **Pendaftaran** (permission `patient.create`), bisa dioperasikan penuh dengan keyboard (PRD §8.5)
 - Alur:
   1. Ketik NIK → cari di database klinik dulu (pasien lama → langsung ke langkah antrian)
-  2. Tidak ada → lookup SATUSEHAT (FR-M1.2), batas 3 detik, form terisi kalau ditemukan → `verified` + `ihs_number`
+  2. Tidak ada → lookup SATUSEHAT (FR-M1.2), batas 3 detik. **Temuan S2-00 di sandbox sungguhan:** yang didapat hanya nomor IHS dan nama **tersamar** (`Ar** Pu**`) — tidak ada data untuk mengisi form. Petugas mengetik nama; sistem mencocokkan awalan setiap kata dengan nama tersamar. Cocok → `verified` + `ihs_number`. Tidak cocok → tampilkan nama tersamar, pasien tetap `ihs_pending` (data SATUSEHAT bisa milik orang lain — terbukti di sandbox, lihat `docs/satusehat-sandbox.md`). Hasil `AMBIGUOUS` → `ihs_pending` dengan catatan untuk ditinjau
   3. Tidak ditemukan / SATUSEHAT mati → isi manual → `ihs_pending` (FR-M1.3). **Simpan tetap berhasil.**
   4. Pasien tanpa NIK → `temporary` dengan alasan wajib (FR-M1.4)
 - Deteksi duplikat (FR-M1.6): NIK sama → tolak dengan tautan ke pasien yang ada; nama + tanggal lahir + nama ibu mirip → peringatan yang bisa dilewati dengan konfirmasi

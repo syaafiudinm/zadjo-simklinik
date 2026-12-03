@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Listeners\AuditSecurityEvents;
 use App\Listeners\RecordVendorAuthActivity;
 use App\Support\QueueTimeoutGuard;
+use App\Support\Satusehat\FakeSatusehat;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Http\Request;
@@ -37,6 +38,12 @@ class AppServiceProvider extends ServiceProvider
 
         Event::subscribe(AuditSecurityEvents::class);
         Event::subscribe(RecordVendorAuthActivity::class);
+
+        // SATUSEHAT tiruan untuk pengembangan tanpa kredensial sandbox
+        // (docs/satusehat-sandbox.md). Tidak pernah di produksi, apa pun isi .env.
+        if (config('satusehat.fake') && ! $this->app->isProduction()) {
+            FakeSatusehat::register(down: (bool) config('satusehat.fake_down'));
+        }
 
         // Worker menolak start kalau retry_after tidak lebih besar dari timeout
         // job terlama. Test hanya bisa menjaga nilai bawaan di config; `.env`

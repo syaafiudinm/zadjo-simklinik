@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Models\SatusehatCredential;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Models\VendorUser;
@@ -97,6 +98,20 @@ abstract class TestCase extends BaseTestCase
     public function centralUrl(string $path = '/'): string
     {
         return 'http://'.config('tenancy.primary_central_domain').$path;
+    }
+
+    /**
+     * Kredensial SATUSEHAT klinik untuk environment aktifnya. Client ID unik
+     * per klinik, supaya test isolasi bisa membedakan token milik siapa.
+     */
+    public function connectSatusehat(Tenant $tenant, array $attributes = []): SatusehatCredential
+    {
+        return $tenant->satusehatCredentials()->create(array_merge([
+            'environment' => $tenant->satusehatEnvironment(),
+            'organization_id' => 'org-'.$tenant->slug,
+            'client_id' => 'client-'.$tenant->slug,
+            'client_secret' => 'rahasia-'.$tenant->slug,
+        ], $attributes));
     }
 
     /** URL di host panel vendor (dan Horizon). Tanpa garis miring akhir untuk beranda. */

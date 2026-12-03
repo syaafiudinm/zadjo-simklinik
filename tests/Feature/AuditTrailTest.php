@@ -299,14 +299,18 @@ it('mewajibkan setiap tabel model klinis terdaftar tanpa hak DELETE', function (
         ->filter(fn (string $class) => class_exists($class) && is_subclass_of($class, ClinicalModel::class)
             && ! (new ReflectionClass($class))->isAbstract());
 
+    // Kontrol positif: penjaga ini benar-benar melihat model klinis yang ada.
+    expect($models->all())->toContain(App\Models\Patient::class, App\Models\PatientConsent::class);
+
     foreach ($models as $class) {
         $table = (new $class)->getTable();
 
-        expect(TenantDatabaseGrants::privilegesFor($table))
-            ->not->toContain('DELETE', "Tabel klinis [{$table}] ({$class}) masih boleh DELETE. Daftarkan di simklinik.database_grants.tables.");
+        // BUKAN `->not->toContain('DELETE', $pesan)`: argumen kedua toContain()
+        // adalah needle kedua, bukan pesan — versi itu lulus untuk apa pun,
+        // dan penjaga ini diam-diam tidak pernah berbunyi sejak S1-07.
+        expect(in_array('DELETE', TenantDatabaseGrants::privilegesFor($table), true))
+            ->toBeFalse("Tabel klinis [{$table}] ({$class}) masih boleh DELETE. Daftarkan di simklinik.database_grants.tables.");
     }
-
-    expect(true)->toBeTrue();
 });
 
 // ─── Akses baca rekam medis ──────────────────────────────────────────────

@@ -1,5 +1,6 @@
-import { Head, Link, router } from "@inertiajs/react";
+import { Head, router } from "@inertiajs/react";
 import { Fragment, useState, type FormEvent } from "react";
+import Pagination, { type Paginated } from "@/Components/Pagination";
 import Button from "@/Components/ui/Button";
 import { SelectField, TextField } from "@/Components/ui/Field";
 import AppShell from "@/Layouts/AppShell";
@@ -22,14 +23,6 @@ interface LogRow {
     context: Values;
     channel: string;
     ipAddress: string | null;
-}
-
-interface Paginated<T> {
-    data: T[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
 }
 
 interface Filters {
@@ -210,30 +203,7 @@ export default function AuditLogsIndex({ logs, filters, events }: Props) {
                 </table>
             </div>
 
-            {logs.links.length > 3 && (
-                <nav className="mt-4 flex flex-wrap gap-1" aria-label="Halaman">
-                    {logs.links.map((link, index) =>
-                        link.url ? (
-                            <Link
-                                key={index}
-                                href={link.url}
-                                preserveScroll
-                                className={cn(
-                                    "rounded-md px-3 py-1.5 text-sm",
-                                    link.active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100",
-                                )}
-                                dangerouslySetInnerHTML={{ __html: link.label }}
-                            />
-                        ) : (
-                            <span
-                                key={index}
-                                className="px-3 py-1.5 text-sm text-slate-300"
-                                dangerouslySetInnerHTML={{ __html: link.label }}
-                            />
-                        ),
-                    )}
-                </nav>
-            )}
+            <Pagination links={logs.links} />
         </AppShell>
     );
 }

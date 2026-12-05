@@ -844,3 +844,28 @@ it('tidak menerima hasil pencarian NIK klinik A saat mendaftarkan pasien di klin
     $b->run(fn () => expect(Patient::count())->toBe(0));
     $a->run(fn () => expect(Patient::count())->toBe(0));
 });
+
+it('tidak membuka maupun mengubah pasien klinik A lewat subdomain klinik B, walau id-nya diketahui', function () {
+    // Id pasien UUID dan bisa bocor lewat URL yang dibagikan. Pengikatan
+    // rute harus mencarinya di database klinik B — dan tidak menemukannya.
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $patient = $a->run(fn () => Patient::factory()->create(['name' => 'Pasien Rahasia A']));
+    $registrarB = $this->createTenantUser($b, 'registrar');
+
+    $this->actingAs($registrarB);
+    $this->get($this->tenantUrl($b, "/patients/{$patient->id}"))->assertNotFound();
+    $this->get($this->tenantUrl($b, "/patients/{$patient->id}/edit"))->assertNotFound();
+    $this->put($this->tenantUrl($b, "/patients/{$patient->id}"), [
+        'nik' => $patient->nik, 'name' => 'Diubah dari B', 'birth_date' => '1990-01-01', 'sex' => 'male',
+        'reason' => 'Mencoba mengubah pasien klinik lain.',
+    ])->assertNotFound();
+
+    $content = $this->get($this->tenantUrl($b, '/patients?q=Rahasia'))->assertOk()->getContent();
+    expect($content)->not->toContain('Pasien Rahasia A');
+
+    $a->run(fn () => expect(Patient::query()->sole()->name)->toBe('Pasien Rahasia A'));
+    foreach ([$a, $b] as $tenant) {
+        $tenant->run(fn () => expect(AuditLog::query()->whereIn('event', [AuditEvent::Viewed, AuditEvent::Amended])->count())->toBe(0));
+    }
+});

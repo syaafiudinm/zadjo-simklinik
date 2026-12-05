@@ -593,6 +593,31 @@ sequenceDiagram
 - Pencarian dibatasi 30/menit per petugas per klinik (`throttle:patient-lookup`):
   ia memakai kredensial dan nama klinik di SATUSEHAT.
 
+**Daftar & detail pasien** (`/patients`, S2-05, `patient.view`).
+
+- **Satu kotak pencarian** (`PatientSearch`), ditafsirkan dari bentuknya:
+  16 digit → NIK persis; 6–15 digit → awalan NIK atau bagian nomor RM; memuat
+  angka → bagian nomor RM; selain itu → awalan setiap kata nama (`ami` →
+  "Siti Aminah"). Filter tanggal lahir dan status identitas terpisah.
+  Wildcard `%`/`_` diperlakukan sebagai teks.
+- **Kinerja** (PRD §8.1, < 500 ms), diukur di laptop dev dengan 50.000 pasien
+  di satu klinik: NIK/tanggal lahir/tanpa filter < 15 ms, nomor RM ± 25 ms, nama
+  ± 40 ms. Pencarian nama dan bagian RM memindai tabel (`LIKE '% kata%'`);
+  kalau klinik melewati ratusan ribu pasien, ganti dengan FULLTEXT ngram.
+  Tanggal lahir dibandingkan langsung, bukan `whereDate()` — `DATE(kolom)`
+  mematikan indeks.
+- **Daftar tidak diaudit per baris** (keputusan #16), jadi ia hanya memuat yang
+  perlu untuk memilih pasien: NIK **tersamar**, tanpa alamat dan telepon.
+- **Detail dan form ubah** memakai `audit.access:patient` (dedup 60 detik). Id
+  pasien klinik lain menjawab 404: pengikatan rute mencari di database klinik
+  yang sedang aktif. Persetujuan hanya tampil dengan `consent.view`.
+- **Amandemen identitas** (FR-M22.4, `patient.update`) lewat
+  `ClinicalModel::amend()`: alasan minimal 10 karakter, satu baris `amended`
+  dengan nilai sebelum/sesudah. Riwayatnya ditampilkan di detail pasien.
+  Mengganti NIK melepas IHS lama dan mengembalikan pasien ke `ihs_pending`
+  (`not_checked`); identitas sementara yang diberi NIK masuk jalur yang sama.
+  NIK tidak bisa dikosongkan lewat amandemen.
+
 ### 7.6 Waktu & zona waktu
 
 Semua waktu **disimpan dalam UTC** (`config/app.php`, sengaja; `APP_TIMEZONE`
@@ -1183,12 +1208,13 @@ resources/js/
 │   ├── permissions.ts      useCan()
 │   ├── useIdleLogout.ts    idle logout + heartbeat
 │   ├── maskedName.ts       cermin MaskedName (petunjuk layar saja)
+│   ├── format.ts           formatDate (tanggal kalender), formatDateTime
 │   └── utils.ts            cn()
 ├── Layouts/
 │   ├── AppShell.tsx        header, navigasi berbasis permission, banner read-only, flash
 │   ├── GuestLayout.tsx     halaman login/reset/undangan
 │   └── VendorLayout.tsx    panel vendor: navigasi Klinik/Antrian, idle logout operator
-├── Components/             StatusBadge, Flash, ui/Button, ui/Field
+├── Components/             StatusBadge, IdentityBadge, Pagination, Flash, ui/Button, ui/Field
 └── Pages/
     ├── Central/Home.tsx    landing publik, tanpa daftar klinik
     ├── Vendor/{Login}.tsx, Vendor/Tenants/{Index,Create,Show}.tsx
@@ -1197,6 +1223,7 @@ resources/js/
     ├── Users/{Index,Create}.tsx
     ├── AuditLogs/Index.tsx
     ├── Registration/Create.tsx   pendaftaran: Cari NIK → isian → persetujuan
+    ├── Patients/{Index,Show,Edit}.tsx   daftar, detail (diaudit), amandemen identitas
     └── Errors/{TenantNotFound,TenantSuspended,TenantProvisioning,Forbidden}.tsx
 ```
 
@@ -1404,7 +1431,7 @@ app/
 │                            TenantContextMismatchException, SatusehatException, InvalidNikException
 ├── Http/
 │   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController, SatusehatSettingsController,
-│   │                        RegistrationController
+│   │                        RegistrationController, PatientController
 │   ├── Controllers/Vendor/  Auth/AuthenticatedSessionController, TenantController
 │   ├── Middleware/          EnsureTenantIsUsable, ScopeSessionToTenant,
 │   │                        EnforceIdleTimeout, PreventAccessFromTenantDomains,
@@ -1433,7 +1460,7 @@ app/
     │                        SatusehatTokenProvider, SatusehatConnectionTester,
     │                        FakeSatusehat, OperationOutcome, SatusehatPatient, MaskedName
     ├── Patients/            Nik, MedicalRecordNumberGenerator, PatientRegistrar,
-    │                        NikLookupReceipt, DuplicatePatientFinder
+    │                        NikLookupReceipt, DuplicatePatientFinder, PatientSearch
     ├── Sequence.php         penghitung atomik per klinik
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
     │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules

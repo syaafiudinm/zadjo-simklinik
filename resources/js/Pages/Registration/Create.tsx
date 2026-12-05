@@ -1,10 +1,12 @@
-import { Head, router, useForm } from "@inertiajs/react";
+import { Head, Link, router, useForm } from "@inertiajs/react";
 import axios, { isAxiosError } from "axios";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import Button from "@/Components/ui/Button";
 import { SelectField, TextField } from "@/Components/ui/Field";
 import AppShell from "@/Layouts/AppShell";
+import { formatDate } from "@/Lib/format";
 import { maskedNameMatches } from "@/Lib/maskedName";
+import { useCan } from "@/Lib/permissions";
 import { cn } from "@/Lib/utils";
 
 interface Option {
@@ -50,9 +52,6 @@ interface Props {
     possibleDuplicates: PatientSummary[];
 }
 
-const date = new Intl.DateTimeFormat("id-ID", { dateStyle: "long" });
-const formatDate = (iso: string) => date.format(new Date(`${iso}T00:00:00`));
-
 /** Batas di browser sedikit di atas batas server (3 detik ke SATUSEHAT). */
 const LOOKUP_TIMEOUT_MS = 6000;
 
@@ -72,10 +71,19 @@ function Panel({ tone, title, children }: { tone: "info" | "success" | "warning"
 }
 
 function PatientCard({ patient, heading, children }: { patient: PatientSummary; heading: string; children?: ReactNode }) {
+    const can = useCan();
+
     return (
         <section className="rounded-lg border border-emerald-200 bg-white p-5">
             <p className="text-xs font-medium uppercase tracking-wide text-emerald-700">{heading}</p>
-            <p className="mt-2 text-lg font-semibold">{patient.name}</p>
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-2">
+                <p className="text-lg font-semibold">{patient.name}</p>
+                {can("patient.view") && (
+                    <Link href={`/patients/${patient.id}`} className="text-sm font-medium text-slate-700 underline-offset-2 hover:underline">
+                        Buka data pasien →
+                    </Link>
+                )}
+            </div>
             <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
                 <div>
                     <dt className="text-slate-500">No. rekam medis</dt>

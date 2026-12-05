@@ -42,7 +42,7 @@ final class DuplicatePatientFinder
         }
 
         return Patient::query()
-            ->whereDate('birth_date', $birthDate)
+            ->where('birth_date', $birthDate)
             ->orderBy('created_at')
             ->get()
             ->filter(function (Patient $candidate) use ($name, $motherName) {

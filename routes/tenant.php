@@ -7,6 +7,7 @@ use App\Http\Controllers\Tenant\Auth\AcceptInvitationController;
 use App\Http\Controllers\Tenant\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Tenant\Auth\NewPasswordController;
 use App\Http\Controllers\Tenant\Auth\PasswordResetLinkController;
+use App\Http\Controllers\Tenant\PatientController;
 use App\Http\Controllers\Tenant\RegistrationController;
 use App\Http\Controllers\Tenant\SatusehatSettingsController;
 use App\Http\Controllers\Tenant\UserController;
@@ -128,6 +129,24 @@ Route::domain('{tenant}.'.$centralDomain)
             Route::post('/registration', [RegistrationController::class, 'store'])
                 ->middleware('permission:patient.create')
                 ->name('registration.store');
+
+            // Pasien (S2-05). Detail dan form ubah membuka SATU rekam medis,
+            // jadi akses bacanya dicatat (FR-M22.1); daftar tidak (keputusan #16).
+            Route::get('/patients', [PatientController::class, 'index'])
+                ->middleware('permission:patient.view')
+                ->name('patients.index');
+            Route::get('/patients/{patient}', [PatientController::class, 'show'])
+                ->middleware(['permission:patient.view', 'audit.access:patient'])
+                ->whereUuid('patient')
+                ->name('patients.show');
+            Route::get('/patients/{patient}/edit', [PatientController::class, 'edit'])
+                ->middleware(['permission:patient.update', 'audit.access:patient'])
+                ->whereUuid('patient')
+                ->name('patients.edit');
+            Route::put('/patients/{patient}', [PatientController::class, 'update'])
+                ->middleware('permission:patient.update')
+                ->whereUuid('patient')
+                ->name('patients.update');
 
             Route::get('/settings/satusehat', [SatusehatSettingsController::class, 'show'])
                 ->middleware('permission:satusehat.view')

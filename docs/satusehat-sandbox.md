@@ -172,7 +172,7 @@ kredensial itu. Contoh dokumentasi hanya memuat `resourceType` dan `id`.
 - [x] Umur token sebenarnya — ±4 jam
 - [ ] Bentuk lengkap `Organization` (uji koneksi berhasil; isi lengkap belum diperiksa — dibutuhkan Sprint 3)
 - [x] Tidak ada whitelist IP per kredensial
-- [ ] Pola penyamaran nama secara pasti (dibutuhkan S2-04 untuk pencocokan nama)
+- [ ] Pola penyamaran nama secara pasti dari dokumentasi resmi. S2-04 memakai pola yang terlihat di sandbox (`MaskedName`, ketat); pola lain berakibat IHS tertunda, bukan salah pasang
 
 ## Sumber
 

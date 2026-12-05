@@ -25,6 +25,27 @@ return [
     */
     'clinic_timezone' => env('CLINIC_TIMEZONE', 'Asia/Makassar'),
 
+    /*
+    | Teks persetujuan pemrosesan data pasien (FR-M1.8), bawaan untuk klinik
+    | yang belum menulis teksnya sendiri (`tenant_settings.patient.consent`,
+    | berbentuk {version, text}). `{klinik}` diganti nama klinik.
+    |
+    | Setiap persetujuan mencatat VERSI teks yang disetujui. Mengubah isi teks
+    | wajib disertai versi baru, supaya selalu bisa dijawab "pasien ini
+    | menyetujui kalimat yang mana".
+    |
+    | DRAF. Belum ditinjau ahli hukum; wajib ditinjau sebelum data pasien
+    | sungguhan (paket Pra-Pilot, Sprint 2 §10).
+    */
+    'patient_consent' => [
+        'version' => 'bawaan-2026-12',
+        'text' => 'Saya menyetujui {klinik} mengumpulkan dan memproses data pribadi dan data kesehatan saya '
+            .'untuk keperluan pelayanan kesehatan, termasuk pencatatan rekam medis elektronik dan pelaporan '
+            .'ke platform SATUSEHAT Kementerian Kesehatan sesuai peraturan perundang-undangan. Data saya '
+            .'dijaga kerahasiaannya dan hanya dapat diakses oleh tenaga kesehatan dan petugas yang berwenang. '
+            .'Saya berhak mengakses dan meminta koreksi atas data saya.',
+    ],
+
     'vendor' => [
         /*
         | Host panel vendor dan dashboard Horizon. Harus subdomain yang dipesan

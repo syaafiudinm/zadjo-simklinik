@@ -36,6 +36,13 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(6)->by((tenant()?->getTenantKey() ?? 'central').'|'.$request->ip());
         });
 
+        // Pencarian NIK ke SATUSEHAT (S2-04): per petugas per klinik. Cukup
+        // longgar untuk antrean pagi, cukup ketat untuk mencegah penyisiran NIK
+        // memakai kuota dan nama klinik.
+        RateLimiter::for('patient-lookup', function (Request $request) {
+            return Limit::perMinute(30)->by((tenant()?->getTenantKey() ?? 'central').'|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
+        });
+
         Event::subscribe(AuditSecurityEvents::class);
         Event::subscribe(RecordVendorAuthActivity::class);
 

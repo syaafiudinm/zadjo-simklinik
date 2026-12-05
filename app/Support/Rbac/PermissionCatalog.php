@@ -129,7 +129,10 @@ final class PermissionCatalog
         'medical_record_officer' => [
             'label' => 'Petugas Rekam Medis',
             'permissions' => [
-                'patient.*', 'encounter.view', 'diagnosis.view', 'procedure.view',
+                // Pendaftaran (TPP) bagian dari unit rekam medis: yang boleh
+                // mendaftarkan pasien juga harus bisa mencatat persetujuannya,
+                // kalau tidak halaman pendaftaran terbuka tapi Simpan ditolak.
+                'patient.*', 'consent.*', 'encounter.view', 'diagnosis.view', 'procedure.view',
                 'medical_resume.view', 'medical_resume.export', 'referral.view', 'referral.export',
                 'audit_log.view', 'report.*',
             ],

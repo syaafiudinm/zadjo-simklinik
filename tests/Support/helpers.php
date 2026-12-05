@@ -115,3 +115,44 @@ function expectDenied(callable $query): void
 
     test()->fail('Query seharusnya ditolak MySQL, tapi berhasil.');
 }
+
+/**
+ * Menjalankan $callback dengan environment staging SATUSEHAT diarahkan ke
+ * server HTTP lokal sungguhan yang menjawab token seketika, tetapi menahan
+ * setiap panggilan FHIR 10 detik. Bukan tiruan: batas waktunya ditegakkan
+ * klien HTTP. FakeSatusehat hanya meniru host SATUSEHAT, jadi 127.0.0.1
+ * dipanggil sungguhan.
+ */
+function withSlowSatusehat(callable $callback): mixed
+{
+    $port = 18000 + random_int(0, 999);
+    $router = sys_get_temp_dir().'/satusehat-lambat-'.$port.'.php';
+    file_put_contents($router, <<<'PHP'
+        <?php
+        if (str_contains($_SERVER['REQUEST_URI'], '/accesstoken')) {
+            header('Content-Type: application/json');
+            echo json_encode(['access_token' => 'lambat', 'expires_in' => '3599']);
+            return;
+        }
+        sleep(10);
+        echo '{}';
+        PHP);
+
+    $server = Illuminate\Support\Facades\Process::start(['php', '-S', "127.0.0.1:{$port}", $router]);
+
+    try {
+        for ($i = 0; $i < 50 && ! @fsockopen('127.0.0.1', $port); $i++) {
+            usleep(100_000);
+        }
+
+        config([
+            'satusehat.environments.staging.oauth_url' => "http://127.0.0.1:{$port}/oauth2/v1",
+            'satusehat.environments.staging.fhir_url' => "http://127.0.0.1:{$port}/fhir-r4/v1",
+        ]);
+
+        return $callback();
+    } finally {
+        $server->stop(0);
+        @unlink($router);
+    }
+}

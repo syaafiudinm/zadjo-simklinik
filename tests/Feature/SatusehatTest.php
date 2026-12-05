@@ -12,7 +12,6 @@ use App\Support\Satusehat\SatusehatClient;
 use App\Support\Satusehat\SatusehatTokenProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Process;
 use Inertia\Testing\AssertableInertia;
 
 /*
@@ -192,34 +191,7 @@ it('mencoba ulang 5xx di job latar belakang, tetapi tidak 4xx', function () {
 });
 
 it('tidak menahan petugas lebih dari batas waktu walau SATUSEHAT lambat', function () {
-    // Server HTTP lokal sungguhan yang menjawab token seketika, tetapi
-    // menahan FHIR 10 detik. Bukan tiruan: batas waktunya ditegakkan klien HTTP.
-    $port = 18000 + random_int(0, 999);
-    $router = sys_get_temp_dir().'/satusehat-lambat-'.$port.'.php';
-    file_put_contents($router, <<<'PHP'
-        <?php
-        if (str_contains($_SERVER['REQUEST_URI'], '/accesstoken')) {
-            header('Content-Type: application/json');
-            echo json_encode(['access_token' => 'lambat', 'expires_in' => '3599']);
-            return;
-        }
-        sleep(10);
-        echo '{}';
-        PHP);
-
-    $server = Process::start(['php', '-S', "127.0.0.1:{$port}", $router]);
-
-    try {
-        for ($i = 0; $i < 50 && ! @fsockopen('127.0.0.1', $port); $i++) {
-            usleep(100_000);
-        }
-
-        // FakeSatusehat hanya meniru host SATUSEHAT; 127.0.0.1 dipanggil sungguhan.
-        config([
-            'satusehat.environments.staging.oauth_url' => "http://127.0.0.1:{$port}/oauth2/v1",
-            'satusehat.environments.staging.fhir_url' => "http://127.0.0.1:{$port}/fhir-r4/v1",
-        ]);
-
+    withSlowSatusehat(function () {
         $tenant = $this->createTenant('klinik-melati');
         $this->connectSatusehat($tenant);
 
@@ -227,10 +199,7 @@ it('tidak menahan petugas lebih dari batas waktu walau SATUSEHAT lambat', functi
         expect(fn () => lookup($tenant))->toThrow(SatusehatException::class, 'tidak dapat dihubungi');
 
         expect(microtime(true) - $started)->toBeLessThan(5.0);
-    } finally {
-        $server->stop(0);
-        @unlink($router);
-    }
+    });
 });
 
 it('menolak dipakai di konteks klinik lain tanpa mengirim atau mengarsipkan apa pun', function () {

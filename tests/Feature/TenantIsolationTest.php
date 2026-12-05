@@ -807,3 +807,40 @@ it('memisahkan pasien dan nomor rekam medis antar klinik', function () {
     $central = DB::connection(config('tenancy.database.central_connection'));
     expectDenied(fn () => $central->select("SELECT nik FROM `{$a->db_name}`.patients"));
 });
+
+it('tidak menerima hasil pencarian NIK klinik A saat mendaftarkan pasien di klinik B', function () {
+    // Kuitansi pencarian dienkripsi dengan APP_KEY, yang sama untuk semua
+    // klinik. Tanpa id klinik di dalamnya, IHS yang dicari dengan kredensial
+    // A bisa dipasang ke pasien B tanpa B pernah bertanya ke SATUSEHAT.
+    FakeSatusehat::register();
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->connectSatusehat($a);
+    $registrarA = $this->createTenantUser($a, 'registrar');
+    $registrarB = $this->createTenantUser($b, 'registrar');
+    $nik = (string) array_key_first(FakeSatusehat::SANDBOX_PATIENTS);
+
+    $receipt = $this->actingAs($registrarA)
+        ->postJson($this->tenantUrl($a, '/registration/lookup'), ['nik' => $nik])
+        ->assertJson(['status' => 'found'])
+        ->json('receipt');
+
+    // Petugas B di browser B; hanya kuitansinya yang dibawa menyeberang.
+    $this->freshProcess();
+    $this->actingAs($registrarB)
+        ->post($this->tenantUrl($b, '/registration'), [
+            'has_nik' => true,
+            'nik' => $nik,
+            'lookup_receipt' => $receipt,
+            'name' => FakeSatusehat::SANDBOX_PATIENTS[$nik]['name'],
+            'birth_date' => '2000-12-03',
+            'sex' => 'male',
+            'consent_method' => 'initial',
+            'consent_version' => config('simklinik.patient_consent.version'),
+            'consent_given' => true,
+        ])
+        ->assertSessionHasErrors('nik');
+
+    $b->run(fn () => expect(Patient::count())->toBe(0));
+    $a->run(fn () => expect(Patient::count())->toBe(0));
+});

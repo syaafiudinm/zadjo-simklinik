@@ -166,6 +166,26 @@ class Tenant extends BaseTenant implements TenantWithDatabase
         return in_array($timezone, timezone_identifiers_list(), true) ? $timezone : $default;
     }
 
+    /**
+     * Teks persetujuan pemrosesan data yang berlaku di klinik ini (FR-M1.8).
+     * Teks milik klinik hanya dipakai kalau versi DAN isinya ada — teks tanpa
+     * versi tidak bisa dibuktikan kelak.
+     *
+     * @return array{version: string, text: string}
+     */
+    public function patientConsent(): array
+    {
+        $custom = $this->setting('patient.consent');
+        $consent = is_array($custom) && filled($custom['version'] ?? null) && filled($custom['text'] ?? null)
+            ? $custom
+            : config('simklinik.patient_consent');
+
+        return [
+            'version' => (string) $consent['version'],
+            'text' => str_replace('{klinik}', (string) $this->name, (string) $consent['text']),
+        ];
+    }
+
     /** FR-M21.6 — menit idle sebelum logout otomatis, dijepit ke batas aman. */
     public function idleTimeoutMinutes(): int
     {

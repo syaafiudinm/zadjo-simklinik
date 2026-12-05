@@ -534,6 +534,65 @@ test yang sama (uji mutasi).
 **Label audit pasien** hanya nomor RM, tanpa nama: halaman log audit dibaca
 `clinic_admin`, yang tidak berhak atas rekam medis (keputusan #9).
 
+**Pendaftaran** (`/registration`, S2-04). Permission `patient.create` (dan
+`consent.create` untuk menyimpan); bawaan hanya `registrar` dan
+`medical_record_officer` (pendaftaran bagian unit rekam medis, sejak S2-04 juga
+`consent.*`), **bukan** `clinic_admin` (keputusan #9).
+
+```mermaid
+sequenceDiagram
+    participant B as Browser petugas
+    participant L as POST /registration/lookup
+    participant S as POST /registration
+    B->>L: NIK
+    L->>L: Nik::parse → pasien lama di klinik? → kartu pasien
+    L->>L: SatusehatClient (interactive, 3 s)
+    L-->>B: status, nama tersamar, kuitansi terenkripsi (tanpa IHS)
+    B->>S: isian + kuitansi + persetujuan
+    S->>S: buka kuitansi (klinik & NIK harus sama, ≤ 30 menit)
+    S->>S: cocokkan nama tersamar → verified / ihs_pending + alasan
+    S->>S: transaksi: patients + patient_consents
+```
+
+- **Simpan tidak pernah memanggil SATUSEHAT.** Hasil pencarian dibawa
+  `NikLookupReceipt`: dienkripsi `APP_KEY`, mengikat id klinik + NIK, 30 menit.
+  Nomor IHS tidak pernah sampai ke browser dan tidak bisa dikirim dari sana.
+  Kuitansi yang tidak bisa dibuka → error "Cari sekali lagi", bukan diam-diam
+  disimpan sebagai "belum dicari". Sebelum Simpan tidak ada yang ditulis ke
+  database klinik selain arsip transport (NIK tersamar, tanpa badan respons).
+- **IHS dipasang hanya kalau** SATUSEHAT menemukan tepat satu rekam IHS, nama
+  tersamar cocok (`MaskedName`), dan nomor itu belum dipakai pasien lain di
+  klinik. Selain itu `ihs_pending` dengan `ihs_pending_reason`:
+
+  | Alasan | Arti | Selesai dengan retry (S2-08)? |
+  |---|---|---|
+  | `not_checked` | disimpan tanpa hasil pencarian | ya |
+  | `not_found` | SATUSEHAT tidak menemukan | ya |
+  | `unreachable` | jaringan / 5xx / jeda token | ya |
+  | `integration_error` | kredensial belum diisi / ditolak, 4xx | setelah admin membetulkan |
+  | `ambiguous` | lebih dari satu IHS aktif | tidak — ditinjau |
+  | `name_mismatch` | nama tersamar tidak cocok | tidak — ditinjau |
+  | `ihs_in_use` | IHS sudah milik pasien lain di klinik | tidak — ditinjau |
+
+  `IhsPendingReason::needsReview()` memisahkan keduanya. Alasan dibuang
+  otomatis begitu status bukan `ihs_pending` lagi (`Patient::saving`).
+- **Pencocokan nama tersamar** (`MaskedName`): jumlah kata harus sama; kata
+  bertanda `*` cocok kalau kata ketikan diawali huruf yang terlihat; tanpa `*`
+  harus sama persis; tidak peka huruf besar dan tanda baca. Petugas yang
+  menghilangkan gelar atau nama tengah sengaja **tidak** dianggap cocok.
+  `resources/js/Lib/maskedName.ts` mencerminkannya hanya untuk petunjuk di layar.
+- **Duplikat** (FR-M1.6): NIK sama → ditolak dengan nomor RM pasien yang ada
+  (juga saat dua petugas menyimpan bersamaan: indeks unik). Mirip
+  (`DuplicatePatientFinder`) = tanggal lahir sama + nama ≥ 85% mirip (tanpa
+  sapaan/gelar, urutan kata diabaikan) + nama ibu ≥ 80% kalau kedua sisi
+  punya → peringatan, simpan ulang dengan `confirm_duplicate`.
+- **Persetujuan** (FR-M1.8): teks + versi dari `tenant_settings.patient.consent`
+  (`{version, text}`), bawaan `simklinik.patient_consent`. Form mengirim versi
+  yang ditampilkan; versi yang sudah berganti ditolak, supaya yang tercatat
+  selalu teks yang benar-benar dibacakan.
+- Pencarian dibatasi 30/menit per petugas per klinik (`throttle:patient-lookup`):
+  ia memakai kredensial dan nama klinik di SATUSEHAT.
+
 ### 7.6 Waktu & zona waktu
 
 Semua waktu **disimpan dalam UTC** (`config/app.php`, sengaja; `APP_TIMEZONE`
@@ -1068,8 +1127,8 @@ nama pasien), tanpa tanggal lahir/jenis kelamin/alamat. Satu NIK bisa
 mengembalikan banyak resource Patient (terukur sampai 40); hanya rekam yang
 `active: true` **dan** membawa identifier `ihs-number` yang dihitung. Nol →
 tidak ditemukan, satu → dipakai, lebih dari satu → `AMBIGUOUS`, tidak pernah
-memilih. Data sandbox bisa diubah pengguna lain, jadi S2-04 wajib mencocokkan
-nama tersamar dengan nama yang diketik sebelum memasang IHS.
+memilih. Data sandbox bisa diubah pengguna lain, jadi nama tersamar dicocokkan
+dengan nama yang diketik sebelum IHS dipasang (§7.5, Pendaftaran).
 
 **Tiruan** (`FakeSatusehat`) meniru hanya host SATUSEHAT, dengan bentuk respons
 yang terekam dari sandbox: secret memuat "salah" → 401, Organization
@@ -1123,6 +1182,7 @@ resources/js/
 ├── Lib/
 │   ├── permissions.ts      useCan()
 │   ├── useIdleLogout.ts    idle logout + heartbeat
+│   ├── maskedName.ts       cermin MaskedName (petunjuk layar saja)
 │   └── utils.ts            cn()
 ├── Layouts/
 │   ├── AppShell.tsx        header, navigasi berbasis permission, banner read-only, flash
@@ -1136,6 +1196,7 @@ resources/js/
     ├── Auth/{Login,ForgotPassword,ResetPassword}.tsx
     ├── Users/{Index,Create}.tsx
     ├── AuditLogs/Index.tsx
+    ├── Registration/Create.tsx   pendaftaran: Cari NIK → isian → persetujuan
     └── Errors/{TenantNotFound,TenantSuspended,TenantProvisioning,Forbidden}.tsx
 ```
 
@@ -1337,12 +1398,13 @@ app/
 ├── Console/Commands/        CreateTenant, DeleteTenant, UpsertVendorUser (vendor:user),
 │                            PruneSatusehatArchives
 ├── Enums/                   TenantStatus (aturan akses & transisi), AuditEvent, VendorActivity,
-│                            SatusehatEnvironment, IdentityStatus, Sex, ConsentMethod
+│                            SatusehatEnvironment, IdentityStatus, IhsPendingReason, Sex, ConsentMethod
 ├── Events/                  TenantProvisioned, TenantProvisioningStepCompleted
 ├── Exceptions/              TenantProvisioningException, HardDeleteForbiddenException,
 │                            TenantContextMismatchException, SatusehatException, InvalidNikException
 ├── Http/
-│   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController, SatusehatSettingsController
+│   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController, SatusehatSettingsController,
+│   │                        RegistrationController
 │   ├── Controllers/Vendor/  Auth/AuthenticatedSessionController, TenantController
 │   ├── Middleware/          EnsureTenantIsUsable, ScopeSessionToTenant,
 │   │                        EnforceIdleTimeout, PreventAccessFromTenantDomains,
@@ -1369,8 +1431,9 @@ app/
     ├── Rbac/                PermissionCatalog, RoleAssignment
     ├── Satusehat/           SatusehatClient ← satu-satunya jalan ke SATUSEHAT,
     │                        SatusehatTokenProvider, SatusehatConnectionTester,
-    │                        FakeSatusehat, OperationOutcome, SatusehatPatient
-    ├── Patients/            Nik, MedicalRecordNumberGenerator
+    │                        FakeSatusehat, OperationOutcome, SatusehatPatient, MaskedName
+    ├── Patients/            Nik, MedicalRecordNumberGenerator, PatientRegistrar,
+    │                        NikLookupReceipt, DuplicatePatientFinder
     ├── Sequence.php         penghitung atomik per klinik
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
     │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules
@@ -1443,6 +1506,8 @@ tanpa informasi baru.
 | 32 | NIK divalidasi strukturnya; selisih tanggal lahir = peringatan | NIK tidak punya checksum; data uji resmi pun tidak cocok | Menolak NIK yang tanggalnya tidak cocok |
 | 33 | Zona waktu klinik terpisah dari `app.timezone` (UTC) | Penyimpanan UTC tetap konsisten; "hari ini" milik klinik, bisa berbeda per klinik | Mengubah `app.timezone` ke WITA |
 | 34 | Rekam IHS dipilih dari `active` + identifier `ihs-number`; lebih dari satu = ambigu | Sandbox mengembalikan sampai 40 resource per NIK, urutan tidak dijamin, dan pernah dua rekam IHS aktif untuk satu NIK | Entri pertama; rekam terbaru menurut `meta.lastUpdated` |
+| 35 | Hasil pencarian NIK dibawa browser sebagai kuitansi terenkripsi yang mengikat klinik + NIK | Simpan tidak boleh menunggu SATUSEHAT; tidak ada yang disimpan sebelum persetujuan; IHS tidak boleh berasal dari isian browser | Lookup di dalam request simpan; hasil di cache/sesi server; IHS dikirim ke browser lalu dikirim balik |
+| 36 | Nama tersamar dicocokkan ketat (jumlah kata sama, awalan per kata) | Salah pasang IHS = rekam medis terkirim atas nama orang lain; tertunda hanya berarti ditinjau | Cocok sebagian kata; petugas boleh memaksa pasang IHS |
 
 ---
 
@@ -1467,9 +1532,17 @@ tanpa informasi baru.
 - **Timer idle di klien belum diuji otomatis** — belum ada infrastruktur test JS.
 - **Batas koneksi MySQL** (`max_connections=500` di dev) belum dihitung terhadap
   `pm.max_children` produksi (PRD §5.4 poin 5).
-- **Pencocokan nama tersamar** (S2-04) belum ada; pola penyamaran SATUSEHAT belum
-  dipastikan (`docs/satusehat-sandbox.md`). Sampai itu ada, IHS hasil pencarian
-  tidak boleh dipasang ke pasien tanpa konfirmasi.
+- **Pola penyamaran nama SATUSEHAT belum dipastikan** dari dokumentasi resmi;
+  `MaskedName` mengikuti pola yang terlihat di sandbox. Kalau pola produksi
+  berbeda, akibatnya pasien tertunda (`name_mismatch`), bukan salah pasang IHS.
+- **Teks persetujuan bawaan masih draf** (`simklinik.patient_consent`), belum
+  ditinjau ahli hukum — termasuk apakah pelaporan SATUSEHAT berdasar
+  persetujuan atau kewajiban hukum. Wajib sebelum data pasien sungguhan. Belum
+  ada UI untuk teks persetujuan per klinik (hanya `tenant_settings`).
+- **Ambang kemiripan duplikat** (85% nama, 80% nama ibu) belum diuji dengan data
+  pendaftaran sungguhan.
+- **Pendaftaran berhenti sebelum nomor antrian**; langkah poli → antrian
+  menyambung di S2-06. AC M1 (< 20 detik / < 60 detik) baru bisa diukur setelah itu.
 - **Pemilih environment SATUSEHAT** (staging/production, FR-M0.5) baru ada di
   model (`tenant_settings.satusehat.environment`), belum di UI. Sengaja: production
   baru relevan di paket Pra-Pilot.

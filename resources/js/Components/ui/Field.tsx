@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
+import type { ComponentPropsWithRef, ReactNode, SelectHTMLAttributes } from "react";
 import { useId } from "react";
 import { cn } from "@/Lib/utils";
 
@@ -41,7 +41,7 @@ export function TextField({
     hint,
     className,
     ...props
-}: InputHTMLAttributes<HTMLInputElement> & { label: string; error?: string; hint?: ReactNode }) {
+}: ComponentPropsWithRef<"input"> & { label: string; error?: string; hint?: ReactNode }) {
     return (
         <FieldShell label={label} error={error} hint={hint}>
             {(id, describedBy) => (

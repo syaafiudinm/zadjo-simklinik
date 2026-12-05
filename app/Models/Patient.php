@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\IdentityStatus;
+use App\Enums\IhsPendingReason;
 use App\Enums\Sex;
 use App\Support\Patients\MedicalRecordNumberGenerator;
 use App\Support\Patients\Nik;
@@ -32,6 +33,7 @@ use InvalidArgumentException;
  * @property string|null $ihs_number
  * @property \Carbon\Carbon|null $ihs_checked_at
  * @property int $ihs_attempts
+ * @property IhsPendingReason|null $ihs_pending_reason
  * @property string|null $temporary_reason
  * @property string $name
  * @property \Carbon\Carbon $birth_date
@@ -56,6 +58,7 @@ class Patient extends ClinicalModel
     {
         return [
             'identity_status' => IdentityStatus::class,
+            'ihs_pending_reason' => IhsPendingReason::class,
             'sex' => Sex::class,
             'birth_date' => 'date',
             'ihs_checked_at' => 'datetime',
@@ -73,6 +76,12 @@ class Patient extends ClinicalModel
 
             if ($patient->nik !== null) {
                 Nik::parse($patient->nik);
+            }
+
+            // Alasan tertunda hanya bermakna selama masih tertunda; begitu
+            // IHS terpasang atau identitasnya sementara, alasan lama dibuang.
+            if ($patient->identity_status !== IdentityStatus::IhsPending) {
+                $patient->ihs_pending_reason = null;
             }
 
             $patient->assertIdentityIsConsistent();

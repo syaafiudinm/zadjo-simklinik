@@ -7,6 +7,7 @@ use App\Http\Controllers\Tenant\Auth\AcceptInvitationController;
 use App\Http\Controllers\Tenant\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Tenant\Auth\NewPasswordController;
 use App\Http\Controllers\Tenant\Auth\PasswordResetLinkController;
+use App\Http\Controllers\Tenant\RegistrationController;
 use App\Http\Controllers\Tenant\SatusehatSettingsController;
 use App\Http\Controllers\Tenant\UserController;
 use App\Http\Middleware\EnforceIdleTimeout;
@@ -31,7 +32,7 @@ use Stancl\Tenancy\Middleware\InitializeTenancyBySubdomain;
 | Seluruh autentikasi hidup di sini, bukan di rute pusat: tabel `users` ada
 | di database tenant, jadi login hanya bermakna setelah tenant teridentifikasi.
 |
-| Modul klinis (pendaftaran, antrian, encounter) menyusul di Sprint 2.
+| Modul klinis: pendaftaran (S2-04); antrian dan encounter menyusul.
 |
 */
 
@@ -114,6 +115,19 @@ Route::domain('{tenant}.'.$centralDomain)
             Route::get('/audit-logs', [AuditLogController::class, 'index'])
                 ->middleware('permission:audit_log.view')
                 ->name('audit-logs.index');
+
+            // Pendaftaran (S2-04). Pencarian NIK endpoint tersendiri, dibatasi
+            // per petugas: ia memanggil SATUSEHAT atas nama klinik, dan tanpa
+            // batas bisa dipakai menyisir NIK.
+            Route::get('/registration', [RegistrationController::class, 'create'])
+                ->middleware('permission:patient.create')
+                ->name('registration.create');
+            Route::post('/registration/lookup', [RegistrationController::class, 'lookup'])
+                ->middleware(['permission:patient.create', 'throttle:patient-lookup'])
+                ->name('registration.lookup');
+            Route::post('/registration', [RegistrationController::class, 'store'])
+                ->middleware('permission:patient.create')
+                ->name('registration.store');
 
             Route::get('/settings/satusehat', [SatusehatSettingsController::class, 'show'])
                 ->middleware('permission:satusehat.view')

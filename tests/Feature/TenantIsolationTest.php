@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Enums\AuditEvent;
+use App\Enums\QueuePriority;
+use App\Enums\QueueStatus;
 use App\Enums\TenantStatus;
 use App\Exceptions\TenantContextMismatchException;
 use App\Http\Requests\Auth\LoginRequest;
@@ -894,4 +896,34 @@ it('menomori antrian setiap klinik sendiri-sendiri dan menolak pasien klinik lai
 
     $a->run(fn () => expect(QueueEntry::count())->toBe(2));
     $b->run(fn () => expect(QueueEntry::count())->toBe(1));
+});
+
+it('tidak bisa memanggil, mengubah, atau melihat antrian klinik lain dari layar antrian', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+
+    $entryA = $a->run(fn () => app(QueueTicketIssuer::class)
+        ->issue(Patient::factory()->create(['name' => 'Pasien Klinik A']), Polyclinic::where('code', 'UMUM')->firstOrFail()));
+    $nurseB = $this->createTenantUser($b, 'nurse');
+
+    // Uuid antrian A tidak ada di database B.
+    $this->actingAs($nurseB)
+        ->post($this->tenantUrl($b, "/queue-entries/{$entryA->id}/transition"), ['to' => 'cancelled'])
+        ->assertNotFound();
+    $this->actingAs($nurseB)
+        ->patch($this->tenantUrl($b, "/queue-entries/{$entryA->id}/priority"), ['priority' => 'emergency'])
+        ->assertNotFound();
+
+    // Id poli sama-sama 1 di kedua klinik; "panggil berikutnya" di B hanya
+    // melihat antrian B, yang kosong.
+    $this->actingAs($nurseB)
+        ->post($this->tenantUrl($b, "/queue/{$entryA->polyclinic_id}/call-next"))
+        ->assertSessionHas('error');
+    $this->actingAs($nurseB)
+        ->get($this->tenantUrl($b, '/queue'))
+        ->assertOk()
+        ->assertDontSee('Pasien Klinik A');
+
+    $a->run(fn () => expect($entryA->fresh()->status)->toBe(QueueStatus::Waiting)
+        ->and($entryA->fresh()->priority)->toBe(QueuePriority::None));
 });

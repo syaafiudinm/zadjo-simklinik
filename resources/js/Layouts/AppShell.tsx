@@ -16,6 +16,7 @@ interface NavItem {
 const NAV: NavItem[] = [
     { label: "Beranda", href: "/" },
     { label: "Pendaftaran", href: "/registration", permission: "patient.create" },
+    { label: "Antrian", href: "/queue", permission: "queue.view" },
     { label: "Pasien", href: "/patients", permission: "patient.view" },
     { label: "Pengguna", href: "/users", permission: "user.view" },
     { label: "Log Audit", href: "/audit-logs", permission: "audit_log.view" },

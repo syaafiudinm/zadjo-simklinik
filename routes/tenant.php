@@ -131,10 +131,29 @@ Route::domain('{tenant}.'.$centralDomain)
                 ->middleware('permission:patient.create')
                 ->name('registration.store');
 
-            // Ambil nomor antrian (S2-06). Layar petugas antrian di S2-07.
+            // Ambil nomor antrian (S2-06) dan layar petugas antrian (S2-07).
             Route::post('/queue-entries', [QueueEntryController::class, 'store'])
                 ->middleware('permission:queue.create')
                 ->name('queue-entries.store');
+            Route::get('/queue', [QueueEntryController::class, 'index'])
+                ->middleware('permission:queue.view')
+                ->name('queue.index');
+            Route::post('/queue/{polyclinic}/call-next', [QueueEntryController::class, 'callNext'])
+                ->middleware('permission:queue.update')
+                ->whereNumber('polyclinic')
+                ->name('queue.call-next');
+            Route::post('/queue-entries/{queueEntry}/transition', [QueueEntryController::class, 'transition'])
+                ->middleware('permission:queue.update')
+                ->whereUuid('queueEntry')
+                ->name('queue-entries.transition');
+            Route::post('/queue-entries/{queueEntry}/recall', [QueueEntryController::class, 'recall'])
+                ->middleware('permission:queue.update')
+                ->whereUuid('queueEntry')
+                ->name('queue-entries.recall');
+            Route::patch('/queue-entries/{queueEntry}/priority', [QueueEntryController::class, 'updatePriority'])
+                ->middleware('permission:queue.update')
+                ->whereUuid('queueEntry')
+                ->name('queue-entries.priority');
 
             // Pasien (S2-05). Detail dan form ubah membuka SATU rekam medis,
             // jadi akses bacanya dicatat (FR-M22.1); daftar tidak (keputusan #16).

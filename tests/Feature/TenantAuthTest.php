@@ -88,6 +88,22 @@ it('mengeluarkan pengguna setelah idle melewati batas bawaan', function () {
         ->assertRedirect($this->tenantUrl($tenant, '/login'));
 });
 
+it('tidak menghitung polling layar sebagai aktivitas, tetapi tetap menolaknya setelah idle', function () {
+    $tenant = $this->createTenant('klinik-melati');
+    setPassword($tenant, 'admin@klinik-melati.test', PASSWORD_A);
+    $cookie = loginVia($this, $tenant, 'admin@klinik-melati.test', PASSWORD_A);
+    $passive = ['X-Passive-Refresh' => '1'];
+
+    // Layar antrian dibiarkan terbuka: polling tetap dilayani selama belum idle...
+    $this->travel(10)->minutes();
+    asBrowser($this, $cookie)->withHeaders($passive)->get($this->tenantUrl($tenant, '/'))->assertOk();
+
+    // ...tetapi tidak memperpanjang sesi: 16 menit sejak aktivitas terakhir.
+    $this->travel(6)->minutes();
+    asBrowser($this, $cookie)->withHeaders($passive)->get($this->tenantUrl($tenant, '/'))
+        ->assertRedirect($this->tenantUrl($tenant, '/login'));
+});
+
 it('memakai batas idle yang diatur per klinik', function () {
     $a = $this->createTenant('klinik-a');
     $b = $this->createTenant('klinik-b');

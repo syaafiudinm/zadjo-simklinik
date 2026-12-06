@@ -172,6 +172,12 @@ Route::domain('{tenant}.'.$centralDomain)
                 ->middleware('permission:patient.update')
                 ->whereUuid('patient')
                 ->name('patients.update');
+            // Cari ulang IHS satu pasien (S2-08): memanggil SATUSEHAT atas nama
+            // klinik, jadi dibatasi seperti pencarian NIK di pendaftaran.
+            Route::post('/patients/{patient}/ihs-lookup', [PatientController::class, 'retryIhs'])
+                ->middleware(['permission:patient.update', 'throttle:patient-lookup'])
+                ->whereUuid('patient')
+                ->name('patients.ihs-lookup');
 
             Route::get('/settings/satusehat', [SatusehatSettingsController::class, 'show'])
                 ->middleware('permission:satusehat.view')

@@ -29,6 +29,11 @@ use App\Models\Patient;
  */
 final class PatientSearch
 {
+    /** Nilai filter status: IHS tertunda yang butuh petugas (S2-08). */
+    public const NEEDS_ACTION = 'needs_action';
+
+    public function __construct(private readonly IhsRetrySchedule $ihsRetry) {}
+
     /**
      * @param  array{q?: string|null, birth_date?: string|null, status?: string|null}  $filters
      * @return ClinicalBuilder<Patient>
@@ -45,7 +50,9 @@ final class PatientSearch
         $query
             // Bukan whereDate(): DATE(birth_date) mematikan indeks kolom DATE ini.
             ->when($filters['birth_date'] ?? null, fn ($q, $date) => $q->where('birth_date', $date))
-            ->when($filters['status'] ?? null, fn ($q, $status) => $q->where('identity_status', $status));
+            ->when($filters['status'] ?? null, fn ($q, $status) => $status === self::NEEDS_ACTION
+                ? $this->ihsRetry->applyNeedsAction($q)
+                : $q->where('identity_status', $status));
 
         // Pencarian nama diurutkan menurut nama; selain itu yang terbaru dulu.
         // UUID v7 berurutan menurut waktu, jadi urut `id` = urut pendaftaran

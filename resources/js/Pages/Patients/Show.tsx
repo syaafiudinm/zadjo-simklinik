@@ -1,6 +1,7 @@
-import { Head, Link } from "@inertiajs/react";
-import type { ReactNode } from "react";
+import { Head, Link, router } from "@inertiajs/react";
+import { useState, type ReactNode } from "react";
 import IdentityBadge, { type IdentityStatus } from "@/Components/IdentityBadge";
+import Button from "@/Components/ui/Button";
 import AppShell from "@/Layouts/AppShell";
 import { formatDate, formatDateTime } from "@/Lib/format";
 import { useCan } from "@/Lib/permissions";
@@ -20,6 +21,8 @@ export interface PatientDetail {
     ihsNumber: string | null;
     ihsCheckedAt: string | null;
     ihsAttempts: number;
+    ihsNextAttemptAt: string | null;
+    ihsRetryStopped: boolean;
     registeredAt: string | null;
 }
 
@@ -93,6 +96,12 @@ function Item({ label, children, mono = false }: { label: string; children: Reac
 
 export default function PatientsShow({ patient, consents, amendments, queueHistory }: Props) {
     const can = useCan();
+    const [searching, setSearching] = useState(false);
+
+    const searchAgain = () => {
+        setSearching(true);
+        router.post(`/patients/${patient.id}/ihs-lookup`, {}, { preserveScroll: true, onFinish: () => setSearching(false) });
+    };
 
     return (
         <AppShell
@@ -219,7 +228,30 @@ export default function PatientsShow({ patient, consents, amendments, queueHisto
                             <Item label="Terakhir dicari">
                                 {patient.ihsCheckedAt ? `${formatDateTime(patient.ihsCheckedAt)} (${patient.ihsAttempts}×)` : "Belum pernah"}
                             </Item>
+                            {patient.identityStatus.value === "ihs_pending" && (
+                                <Item label="Pencarian ulang otomatis">
+                                    {patient.ihsNextAttemptAt
+                                        ? new Date(patient.ihsNextAttemptAt) <= new Date()
+                                            ? "Pada jalan berikutnya (tiap jam)"
+                                            : `Sekitar ${formatDateTime(patient.ihsNextAttemptAt)}`
+                                        : patient.ihsRetryStopped
+                                          ? "Dihentikan setelah 14 hari tanpa hasil — perlu ditinjau petugas"
+                                          : "Tidak dicari ulang — alasannya perlu ditinjau petugas"}
+                                </Item>
+                            )}
                         </dl>
+                        {patient.identityStatus.value === "ihs_pending" && can("patient.update") && (
+                            <div className="mt-4 space-y-2">
+                                <Button variant="secondary" className="w-full" disabled={searching} onClick={searchAgain}>
+                                    {searching ? "Mencari…" : "Cari ulang di SATUSEHAT"}
+                                </Button>
+                                {patient.identityStatus.pendingReasonCode === "name_mismatch" && (
+                                    <p className="text-xs text-slate-500">
+                                        Kalau nama salah ketik, betulkan lewat “Ubah identitas” — pasien otomatis dicari ulang.
+                                    </p>
+                                )}
+                            </div>
+                        )}
                     </Section>
 
                     {consents !== null && (

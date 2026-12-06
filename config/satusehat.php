@@ -80,4 +80,25 @@ return [
 
     // Arsip payload per klinik (PRD §5.3).
     'archive_retention_days' => (int) env('SATUSEHAT_ARCHIVE_RETENTION_DAYS', 90),
+
+    /*
+    | Pencarian ulang IHS terjadwal (S2-08). Jeda sebelum percobaan berikutnya,
+    | menurut percobaan ke berapa yang terakhir; nilai terakhir berlaku untuk
+    | seterusnya (harian). Berhenti kalau percobaan berikutnya jatuh lewat
+    | `give_up_after_days` sejak percobaan pertama — pasien lalu tampil di
+    | daftar "perlu tindakan".
+    |
+    | `per_run`: batas pencarian per klinik per jalan (scheduler tiap jam).
+    | Kuota SATUSEHAT dipakai bersama; satu klinik dengan ratusan pasien
+    | tertunda tidak boleh menghabiskannya.
+    */
+    'ihs_retry' => [
+        'delays_minutes' => [60, 360, 1440],
+        'give_up_after_days' => 14,
+        'per_run' => (int) env('SATUSEHAT_IHS_RETRY_PER_RUN', 25),
+        // Anggaran waktu satu jalan. Job antrian `default` di-timeout 60 detik;
+        // satu panggilan profil `background` yang lambat bisa makan ±35 detik
+        // (3 percobaan × 10 detik), jadi tidak ada panggilan baru setelah ini.
+        'max_seconds' => 20,
+    ],
 ];

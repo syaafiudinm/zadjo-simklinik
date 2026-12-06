@@ -3,11 +3,13 @@
 declare(strict_types=1);
 
 use App\Enums\AuditEvent;
+use App\Enums\IhsPendingReason;
 use App\Enums\QueuePriority;
 use App\Enums\QueueStatus;
 use App\Enums\TenantStatus;
 use App\Exceptions\TenantContextMismatchException;
 use App\Http\Requests\Auth\LoginRequest;
+use App\Jobs\RetryPendingIhs;
 use App\Models\AuditLog;
 use App\Models\Patient;
 use App\Models\Polyclinic;
@@ -748,6 +750,60 @@ it('memakai kredensial dan token klinik pemilik job SATUSEHAT, apa pun konteks t
     // Arsip tertulis di database klinik pemiliknya.
     $a->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(2));
     $b->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(1));
+
+    FakeSatusehat::up();
+});
+
+it('mencari ulang IHS hanya pasien klinik pemilik job, dengan kredensial klinik itu, apa pun konteks terakhir worker', function () {
+    // "Selesai kalau" S2-08.
+    FakeSatusehat::register();
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->connectSatusehat($a);
+    $this->connectSatusehat($b);
+
+    $pending = fn (Tenant $tenant, string $nik, string $name) => $tenant->run(fn () => Patient::factory()->create([
+        'nik' => $nik, 'name' => $name, 'ihs_pending_reason' => IhsPendingReason::NotFound,
+    ]));
+    $patientA = $pending($a, '9271060312000001', 'Ardianto Putra');
+    $patientB = $pending($b, '9204014804000002', 'Claudia Sintia');
+
+    $queue = $this->queueName;
+    foreach ([$a, $b] as $tenant) {
+        // Closure berblok: PendingDispatch men-dispatch saat dihancurkan.
+        $tenant->run(function () use ($queue) {
+            RetryPendingIhs::dispatch()->onConnection('redis')->onQueue($queue);
+        });
+    }
+
+    tenancy()->initialize($b);
+    runWorker($this);
+    if (tenancy()->initialized) {
+        tenancy()->end();
+    }
+
+    expect(failedJobs($queue))->toBeEmpty();
+
+    // Setiap pencarian membawa NIK pasien klinik pemilik job dan token dari
+    // client_id klinik itu — tidak ada NIK klinik B dengan token klinik A.
+    $searches = collect(Http::recorded())
+        ->filter(fn ($pair) => str_contains($pair[0]->url(), '/Patient'))
+        ->map(fn ($pair) => [urldecode($pair[0]->url()), $pair[0]->header('Authorization')[0]])
+        ->values();
+    expect($searches)->toHaveCount(2)
+        ->and($searches[0][0])->toContain('9271060312000001')
+        ->and($searches[0][1])->toBe('Bearer '.FakeSatusehat::tokenFor('client-klinik-a'))
+        ->and($searches[1][0])->toContain('9204014804000002')
+        ->and($searches[1][1])->toBe('Bearer '.FakeSatusehat::tokenFor('client-klinik-b'));
+
+    $a->run(function () use ($patientA) {
+        expect($patientA->fresh()->ihs_number)->toBe('P02478375538')
+            ->and(SatusehatPayloadArchive::count())->toBe(1);
+    });
+    $b->run(function () use ($patientB) {
+        expect($patientB->fresh()->ihs_number)->toBe('P03647103112')
+            ->and(SatusehatPayloadArchive::count())->toBe(1);
+    });
 
     FakeSatusehat::up();
 });

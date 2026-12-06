@@ -84,7 +84,8 @@ flowchart LR
     worker --> mail
     app --> mail
     app -- "lookup NIK (interaktif)" --> satusehat
-    worker -. "⏳ retry IHS, Encounter (S2-08, S3)" .-> satusehat
+    worker -- "retry IHS tiap jam (S2-08)" --> satusehat
+    worker -. "⏳ Encounter (S3)" .-> satusehat
 ```
 
 ---
@@ -577,6 +578,42 @@ sequenceDiagram
 
   `IhsPendingReason::needsReview()` memisahkan keduanya. Alasan dibuang
   otomatis begitu status bukan `ihs_pending` lagi (`Patient::saving`).
+  Aturan pemasangan ada di `IhsMatcher`, dipakai bersama oleh pendaftaran dan
+  pencarian ulang — keduanya tidak bisa berbeda pendapat.
+- **Pencarian ulang terjadwal** (S2-08, keputusan #40). `satusehat:retry-ihs`
+  tiap jam (menit 15) → satu `RetryPendingIhs` (`TenantAwareJob`,
+  `ShouldBeUnique` per klinik) untuk setiap klinik **aktif** yang punya
+  kredensial → `IhsRetrier`.
+  - **Jadwal** (`IhsRetrySchedule`) diturunkan dari `ihs_attempts` +
+    `ihs_checked_at`, tanpa kolom baru: jeda 1 j, 6 j, 24 j, lalu harian
+    (`satusehat.ihs_retry.delays_minutes`). "Berhenti setelah 14 hari" =
+    berhenti di percobaan ke-16. Amandemen NIK me-reset `ihs_attempts` ke 0,
+    jadi jadwalnya mulai lagi. Hanya alasan tanpa `needsReview()` yang
+    dicari ulang.
+  - **Gangguan tingkat klinik** (tidak terjangkau, 5xx, jeda token,
+    kredensial kosong/ditolak) menghentikan jalan **tanpa menyentuh pasien**:
+    jatah percobaan tidak habis karena SATUSEHAT mati semalam. Jawaban tentang
+    pasien (tidak ditemukan, ambigu, 4xx) dihitung satu percobaan.
+  - **Batas per jalan**: 25 pasien (`per_run`) dan 20 detik (`max_seconds`,
+    di bawah timeout 60 detik antrian `default`). Yang paling lama menunggu
+    didahulukan, jadi sisanya paling depan di jalan berikutnya.
+  - **Tulis dengan baris terkunci**, hanya kalau pasien masih `ihs_pending`
+    dengan NIK yang sama seperti saat dicari — petugas bisa mengamandemen atau
+    memverifikasi selama panggilan berjalan. Perubahan tercatat di audit tanpa
+    aktor, kanal `queue`.
+  - **Daftar "perlu tindakan"**: filter `status=needs_action` di daftar
+    pasien = tertunda dengan alasan `needsReview()` ATAU jatah percobaan habis.
+    Badge "perlu ditinjau" memakai aturan yang sama; detail pasien menampilkan
+    jadwal pencarian berikutnya.
+  - **Cari ulang manual**: tombol "Cari ulang di SATUSEHAT" di detail pasien
+    (`POST /patients/{id}/ihs-lookup`, `patient.update`, batas laju
+    `patient-lookup`). Profil interaktif; boleh untuk alasan apa pun dan
+    walau jatah otomatis habis — ada petugas yang memutuskan. Gangguan
+    tingkat klinik → pesan, pasien tidak disentuh.
+  - **Amandemen nama** pasien `name_mismatch` → kembali `not_checked` dengan
+    jatah baru (`ihs_attempts` 0), jadi jalan berikutnya langsung mencarinya.
+    Alasan lain (ambigu, IHS dipakai) tidak berubah karena bukan soal nama.
+  - Uji manual tanpa worker: `php artisan satusehat:retry-ihs --tenant=<slug> --sync`.
 - **Pencocokan nama tersamar** (`MaskedName`): jumlah kata harus sama; kata
   bertanda `*` cocok kalau kata ketikan diawali huruf yang terlihat; tanpa `*`
   harus sama persis; tidak peka huruf besar dan tanda baca. Petugas yang
@@ -1447,6 +1484,7 @@ flowchart LR
 | `php artisan tenant:delete <slug> [--force]` | Ekspor + hapus |
 | `php artisan vendor:user <email> [--name=]` | Akun operator panel vendor / ganti password |
 | `php artisan satusehat:prune-archives [--days=]` | Pangkas arsip payload SATUSEHAT di semua klinik (terjadwal harian) |
+| `php artisan satusehat:retry-ihs [--tenant=] [--sync]` | Cari ulang IHS pasien tertunda (terjadwal tiap jam; `--sync` tanpa worker) |
 
 Port MySQL digeser ke **3307** agar tidak bentrok dengan MySQL/MariaDB XAMPP.
 
@@ -1495,7 +1533,7 @@ app/
 │   │                        ScopeSessionToCentral
 │   └── Requests/            Auth/LoginRequest, Vendor/VendorLoginRequest
 ├── Jobs/                    TenantAwareJob ← induk job klinik
-│                            SendUserInvitation, SendPasswordResetLink (tenant)
+│                            SendUserInvitation, SendPasswordResetLink, RetryPendingIhs (tenant)
 │                            ProvisionTenant, DeleteTenantDatabase (pusat)
 ├── Listeners/               AuditSecurityEvents (klinik), RecordVendorAuthActivity (vendor)
 ├── Models/                  Tenant, Domain, TenantSetting, VendorUser, VendorActivityLog,
@@ -1516,7 +1554,8 @@ app/
     │                        SatusehatTokenProvider, SatusehatConnectionTester,
     │                        FakeSatusehat, OperationOutcome, SatusehatPatient, MaskedName
     ├── Patients/            Nik, MedicalRecordNumberGenerator, PatientRegistrar,
-    │                        NikLookupReceipt, DuplicatePatientFinder, PatientSearch
+    │                        NikLookupReceipt, DuplicatePatientFinder, PatientSearch,
+    │                        IhsMatcher, IhsRetrySchedule, IhsRetrier
     ├── Queue/               QueueTicketIssuer ← satu-satunya jalan menerbitkan nomor antrian
     │                        QueueCaller ← "panggil berikutnya" dengan kunci per poli
     ├── Sequence.php         penghitung atomik per klinik (nomor RM, nomor antrian)
@@ -1596,6 +1635,7 @@ tanpa informasi baru.
 | 37 | Nomor antrian dari `Sequence` per poli per tanggal klinik, bukan `lockForUpdate` pada baris penghitung | Sama dengan nomor RM (keputusan #31): satu pernyataan atomik, sudah teruji paralel; baris penghitung hari baru belum ada untuk dikunci | `lockForUpdate` seperti rencana awal S2-06; `MAX(number)+1`; job reset tengah malam |
 | 38 | "Panggil berikutnya" mengunci baris poli sebagai mutex, lalu kandidat dengan `FOR UPDATE` | Urutan panggil memakai `ORDER BY CASE` (filesort); InnoDB mengunci semua baris yang dipindai, jadi dengan `SKIP LOCKED` pemanggil kedua melewati semuanya dan keliru melihat antrian kosong | `FOR UPDATE SKIP LOCKED` pada antrian; kolom rank tersimpan + indeks; Redis lock |
 | 39 | Prioritas antrian mutlak; saran lansia per klinik, bawaan aktif | Paling sederhana untuk dijelaskan di ruang tunggu; SATUSEHAT tidak mengatur antrian. Selang-seling menunggu permintaan klinik pilot | Selang-seling 1:2; usia ≥ 60 otomatis berprioritas |
+| 40 | Jadwal retry IHS diturunkan dari `ihs_attempts` + `ihs_checked_at`; gangguan tingkat klinik tidak menghitung percobaan | Tanpa kolom/migrasi baru; amandemen NIK otomatis memulai ulang jadwal. Batas 14 hari tidak boleh habis karena SATUSEHAT mati | Kolom `ihs_next_attempt_at`; job per pasien; setiap kegagalan = satu percobaan |
 
 ---
 
@@ -1636,6 +1676,8 @@ tanpa informasi baru.
 - **Antrian yang tertinggal kemarin** (masih menunggu/dipanggil/dilayani saat
   hari berganti) tidak ditutup otomatis. Layar hanya menampilkan hari ini, jadi
   tidak mengganggu, tetapi laporan kunjungan kelak perlu aturan penutupnya.
+- **Scheduler belum berjalan di mana pun** selain `schedule:work` lokal —
+  staging (S1-11) belum ada. Di produksi butuh cron `schedule:run` tiap menit.
 - **Belum ada UI pengaturan antrian** — `queue.suggest_elderly_priority` baru
   bisa diubah lewat `tenant_settings`.
 - **Polling 3 detik** = 20 request/menit per layar terbuka. Untuk klinik

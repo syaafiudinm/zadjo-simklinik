@@ -4,6 +4,7 @@ export interface IdentityStatus {
     value: "verified" | "ihs_pending" | "temporary";
     label: string;
     pendingReason: string | null;
+    pendingReasonCode: string | null;
     /** Pencarian ulang otomatis tidak akan menyelesaikannya; perlu ditinjau petugas. */
     needsReview: boolean;
 }

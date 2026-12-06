@@ -11,7 +11,6 @@ use App\Exceptions\SatusehatException;
 use App\Models\Patient;
 use App\Models\Tenant;
 use App\Models\User;
-use App\Support\Satusehat\MaskedName;
 use App\Support\Satusehat\SatusehatClient;
 use Illuminate\Support\Facades\DB;
 
@@ -116,35 +115,19 @@ final class PatientRegistrar
         });
     }
 
-    /**
-     * Memasang IHS hanya kalau SEMUA syarat terpenuhi: SATUSEHAT menemukan
-     * tepat satu rekam IHS, nama tersamarnya cocok dengan nama yang diketik,
-     * dan nomor itu belum dipakai pasien lain di klinik ini. Selain itu pasien
-     * tetap tersimpan sebagai `ihs_pending` beserta alasannya.
-     */
+    /** Aturan pemasangan IHS ada di IhsMatcher, dipakai bersama pencarian ulang S2-08. */
     private function applyLookup(Patient $patient, ?NikLookupReceipt $receipt): void
     {
-        if ($receipt !== null) {
-            $patient->forceFill(['ihs_checked_at' => $receipt->checkedAt, 'ihs_attempts' => 1]);
-        }
-
-        $reason = match (true) {
-            $receipt === null => IhsPendingReason::NotChecked,
-            $receipt->pendingReason !== null => $receipt->pendingReason,
-            ! MaskedName::matches($receipt->maskedName, $patient->name) => IhsPendingReason::NameMismatch,
-            Patient::query()->where('ihs_number', $receipt->ihsNumber)->exists() => IhsPendingReason::IhsInUse,
-            default => null,
-        };
-
-        if ($reason === null) {
-            $patient->identity_status = IdentityStatus::Verified;
-            $patient->ihs_number = $receipt->ihsNumber;
+        if ($receipt === null) {
+            $patient->identity_status = IdentityStatus::IhsPending;
+            $patient->forceFill(['ihs_pending_reason' => IhsPendingReason::NotChecked]);
 
             return;
         }
 
-        $patient->identity_status = IdentityStatus::IhsPending;
-        $patient->forceFill(['ihs_pending_reason' => $reason]);
+        $patient->forceFill(['ihs_checked_at' => $receipt->checkedAt, 'ihs_attempts' => 1]);
+
+        IhsMatcher::apply($patient, $receipt->ihsNumber, $receipt->maskedName, $receipt->pendingReason);
     }
 
     private function tenant(): Tenant

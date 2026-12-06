@@ -327,6 +327,17 @@ queue_entries  (tanpa DELETE — riwayat kunjungan)
 **Selesai kalau**
 - Test: job klinik A hanya memproses pasien A, memakai kredensial A, walaupun worker terakhir berjalan di konteks B
 
+**Catatan implementasi**
+- Jadwal tanpa kolom baru: dari `ihs_attempts` + `ihs_checked_at`; 14 hari =
+  percobaan ke-16 (ARCHITECTURE keputusan #40).
+- Gangguan tingkat klinik (SATUSEHAT mati, kredensial ditolak) menghentikan
+  jalan tanpa menghabiskan jatah percobaan pasien.
+- Batas per jalan: 25 pasien dan 20 detik. "Perlu tindakan" = filter status di
+  daftar pasien.
+- Ditambahkan atas persetujuan (6 Des): tombol "Cari ulang di SATUSEHAT" di
+  detail pasien, dan amandemen nama mengembalikan pasien `name_mismatch` ke
+  jadwal pencarian ulang.
+
 ---
 
 ### S2-09 — Display Ruang Tunggu + Suara (4j) · *Should*

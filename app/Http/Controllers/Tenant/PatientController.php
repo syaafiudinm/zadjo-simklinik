@@ -10,12 +10,15 @@ use App\Enums\IhsPendingReason;
 use App\Enums\QueuePriority;
 use App\Enums\Sex;
 use App\Exceptions\InvalidNikException;
+use App\Exceptions\SatusehatException;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Patient;
 use App\Models\PatientConsent;
 use App\Models\QueueEntry;
 use App\Models\User;
+use App\Support\Patients\IhsRetrier;
+use App\Support\Patients\IhsRetrySchedule;
 use App\Support\Patients\Nik;
 use App\Support\Patients\PatientSearch;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -49,7 +52,7 @@ class PatientController extends Controller
         $filters = $request->validate([
             'q' => ['nullable', 'string', 'max:100'],
             'birth_date' => ['nullable', 'date_format:Y-m-d'],
-            'status' => ['nullable', Rule::enum(IdentityStatus::class)],
+            'status' => ['nullable', Rule::in([...array_map(fn (IdentityStatus $s) => $s->value, IdentityStatus::cases()), PatientSearch::NEEDS_ACTION])],
         ]);
 
         $patients = $search->query($filters)
@@ -68,7 +71,11 @@ class PatientController extends Controller
         return Inertia::render('Patients/Index', [
             'patients' => $patients,
             'filters' => array_merge(['q' => null, 'birth_date' => null, 'status' => null], $filters),
-            'statuses' => array_map(fn (IdentityStatus $s) => ['value' => $s->value, 'label' => $s->label()], IdentityStatus::cases()),
+            'statuses' => [
+                ...array_map(fn (IdentityStatus $s) => ['value' => $s->value, 'label' => $s->label()], IdentityStatus::cases()),
+                // Pasien tertunda yang tidak akan selesai sendiri (S2-08).
+                ['value' => PatientSearch::NEEDS_ACTION, 'label' => 'IHS tertunda — perlu tindakan'],
+            ],
         ]);
     }
 
@@ -155,6 +162,18 @@ class PatientController extends Controller
             }
         }
 
+        // Nama yang tadinya tidak cocok dengan nama tersamar SATUSEHAT sudah
+        // dibetulkan: kembali ke jadwal pencarian ulang dari awal (S2-08).
+        if ($patient->identity_status === IdentityStatus::IhsPending
+            && $patient->ihs_pending_reason === IhsPendingReason::NameMismatch
+            && $attributes['name'] !== $patient->name) {
+            $patient->forceFill([
+                'ihs_pending_reason' => IhsPendingReason::NotChecked,
+                'ihs_checked_at' => null,
+                'ihs_attempts' => 0,
+            ]);
+        }
+
         try {
             $changed = $patient->amend(array_intersect_key($attributes, array_flip(self::AMENDABLE)), $input['reason']);
         } catch (UniqueConstraintViolationException) {
@@ -166,6 +185,31 @@ class PatientController extends Controller
         }
 
         return redirect()->route('patients.show', $patient)->with('success', 'Identitas pasien diperbarui. Perubahan dan alasannya tercatat di jejak audit.');
+    }
+
+    /**
+     * "Cari ulang di SATUSEHAT" (S2-08). Hasilnya dipasang dengan aturan yang
+     * sama dengan pendaftaran dan pencarian otomatis (IhsMatcher).
+     */
+    public function retryIhs(Patient $patient, IhsRetrier $retrier): RedirectResponse
+    {
+        Gate::authorize('patient.update');
+
+        if ($patient->identity_status !== IdentityStatus::IhsPending) {
+            return back()->with('error', 'Pasien ini tidak sedang menunggu nomor IHS.');
+        }
+
+        try {
+            $retrier->retryOne($patient);
+        } catch (SatusehatException $e) {
+            return back()->with('error', $e->getMessage().' Status pasien tidak berubah.');
+        }
+
+        $patient->refresh();
+
+        return $patient->identity_status === IdentityStatus::Verified
+            ? back()->with('success', "Nomor IHS terpasang: {$patient->ihs_number}.")
+            : back()->with('error', 'Masih tertunda: '.$patient->ihs_pending_reason?->label().'.');
     }
 
     /**
@@ -186,7 +230,7 @@ class PatientController extends Controller
         ]);
     }
 
-    /** @return array{value: string, label: string, pendingReason: string|null, needsReview: bool} */
+    /** @return array{value: string, label: string, pendingReason: string|null, pendingReasonCode: string|null, needsReview: bool} */
     private static function status(Patient $patient): array
     {
         $reason = $patient->identity_status === IdentityStatus::IhsPending ? $patient->ihs_pending_reason : null;
@@ -195,7 +239,11 @@ class PatientController extends Controller
             'value' => $patient->identity_status->value,
             'label' => $patient->identity_status->label(),
             'pendingReason' => $reason?->label(),
-            'needsReview' => $reason?->needsReview() ?? false,
+            'pendingReasonCode' => $reason?->value,
+            // Perlu ditinjau: alasannya butuh petugas, atau pencarian otomatis
+            // sudah berhenti tanpa hasil (S2-08).
+            'needsReview' => $reason !== null
+                && ($reason->needsReview() || app(IhsRetrySchedule::class)->isExhausted($patient)),
         ];
     }
 
@@ -217,6 +265,10 @@ class PatientController extends Controller
             'ihsNumber' => $patient->ihs_number,
             'ihsCheckedAt' => $patient->ihs_checked_at?->toIso8601String(),
             'ihsAttempts' => $patient->ihs_attempts,
+            // Pencarian ulang otomatis (S2-08): kapan berikutnya, atau sudah berhenti.
+            'ihsNextAttemptAt' => app(IhsRetrySchedule::class)->nextAttemptAt($patient)?->toIso8601String(),
+            'ihsRetryStopped' => $patient->identity_status === IdentityStatus::IhsPending
+                && app(IhsRetrySchedule::class)->isExhausted($patient),
             'registeredAt' => $patient->created_at?->toIso8601String(),
         ];
     }

@@ -5,3 +5,25 @@
 @theme {
     --font-sans: "Inter", system-ui, sans-serif;
 }
+
+/*
+ * Cetak karcis antrian (S2-06): hanya elemen `.print-only-ticket` yang
+ * tercetak, di pojok kiri atas, untuk printer struk 58/80 mm maupun A4.
+ */
+@media print {
+    body * {
+        visibility: hidden;
+    }
+
+    .print-only-ticket,
+    .print-only-ticket * {
+        visibility: visible;
+    }
+
+    .print-only-ticket {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 72mm;
+    }
+}

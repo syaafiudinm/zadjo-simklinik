@@ -463,6 +463,7 @@ Kebijakan hak ada di `config/simklinik.php → database_grants`:
 | `patients` | `SELECT, INSERT, UPDATE` — data klinis, tanpa `DELETE` |
 | `patient_consents` | `SELECT, INSERT` — append-only |
 | `sequences` | `SELECT, INSERT, UPDATE` — nomor yang terbit tidak terbit ulang |
+| `queue_entries` | `SELECT, INSERT, UPDATE` — riwayat kunjungan, nomor batal tetap tercatat |
 | `satusehat_payload_archives` | `SELECT, INSERT, DELETE` — tidak pernah diubah; `DELETE` hanya untuk pemangkasan retensi (bukan rekam medis) |
 | tabel klinis berikutnya | **wajib** tanpa `DELETE` — `AuditTrailTest` gagal kalau model `ClinicalModel` baru lupa didaftarkan |
 
@@ -617,6 +618,38 @@ sequenceDiagram
   Mengganti NIK melepas IHS lama dan mengembalikan pasien ke `ihs_pending`
   (`not_checked`); identitas sementara yang diberi NIK masuk jalur yang sama.
   NIK tidak bisa dikosongkan lewat amandemen.
+
+**Antrian** (`queue_entries`, S2-06, FR-M2.1 – FR-M2.5).
+
+- **Nomor per poli per hari** dari `Sequence` dengan nama
+  `queue:<poli>:<tanggal-klinik>` (keputusan #37). "Reset harian" terjadi karena
+  hari baru berarti penghitung baru — tidak ada job tengah malam. Tanggal
+  menurut jam dinding klinik (§7.6): pukul 00.30 WITA sudah nomor 001.
+  Kode tampil `prefix-nomor` dari `polyclinics.queue_prefix` (`A-007`; di atas
+  999 ditulis utuh, `A-1000`). Unik `(queue_date, polyclinic_id, number)`
+  sebagai penjaga terakhir. Diuji dengan 10 proses paralel × 2 nomor.
+- **Satu nomor aktif per pasien per poli per hari.** Penerbitan mengunci baris
+  pasien (`lockForUpdate`) lalu memeriksa nomor aktif, jadi klik ganda tidak
+  menghasilkan dua nomor. Poli lain, atau poli yang sama setelah selesai/batal,
+  boleh.
+- **Status** (`QueueStatus`): `waiting → called → serving → done`, `called →
+  no_show`, `waiting/called → cancelled`, dan `no_show → waiting` (pasien yang
+  datang terlambat kembali dengan nomor yang sama). Aturan di enum;
+  `QueueEntry::transitionTo()` mengunci baris dan memutuskan dari status di
+  database, bukan dari salinan model pemanggil — dasar penjagaan "dua petugas
+  memanggil pasien yang sama" di S2-07.
+- **Prioritas** (`QueuePriority`, FR-M2.7): gawat darurat, lalu lansia / ibu
+  hamil / disabilitas setara, lalu tanpa prioritas (`rank()`). Usia ≥ 60
+  disarankan "Lansia" di layar pendaftaran; petugas tetap memilih.
+- Model `ClinicalModel`: tanpa hard delete, setiap penerbitan dan perubahan
+  status tercatat di jejak audit dengan label `Antrian A-001 <tanggal>`, tanpa
+  nama pasien.
+- **Dari Pendaftaran:** setelah simpan, halaman pindah ke
+  `/registration?patient=<id>` (pasien di URL, bukan flash sesi, supaya error
+  pengambilan nomor kembali ke pasien yang sama) → pilih poli (dengan jumlah
+  yang menunggu) → karcis yang bisa dicetak (`.print-only-ticket`). Detail
+  pasien menautkan ke langkah yang sama dan menampilkan riwayat antrian
+  (`queue.view`).
 
 ### 7.6 Waktu & zona waktu
 
@@ -1425,13 +1458,14 @@ app/
 ├── Console/Commands/        CreateTenant, DeleteTenant, UpsertVendorUser (vendor:user),
 │                            PruneSatusehatArchives
 ├── Enums/                   TenantStatus (aturan akses & transisi), AuditEvent, VendorActivity,
-│                            SatusehatEnvironment, IdentityStatus, IhsPendingReason, Sex, ConsentMethod
+│                            SatusehatEnvironment, IdentityStatus, IhsPendingReason, Sex, ConsentMethod,
+│                            QueueStatus (aturan transisi), QueuePriority
 ├── Events/                  TenantProvisioned, TenantProvisioningStepCompleted
 ├── Exceptions/              TenantProvisioningException, HardDeleteForbiddenException,
 │                            TenantContextMismatchException, SatusehatException, InvalidNikException
 ├── Http/
 │   ├── Controllers/Tenant/  Auth/*, UserController, AuditLogController, SatusehatSettingsController,
-│   │                        RegistrationController, PatientController
+│   │                        RegistrationController, PatientController, QueueEntryController
 │   ├── Controllers/Vendor/  Auth/AuthenticatedSessionController, TenantController
 │   ├── Middleware/          EnsureTenantIsUsable, ScopeSessionToTenant,
 │   │                        EnforceIdleTimeout, PreventAccessFromTenantDomains,
@@ -1444,7 +1478,7 @@ app/
 ├── Listeners/               AuditSecurityEvents (klinik), RecordVendorAuthActivity (vendor)
 ├── Models/                  Tenant, Domain, TenantSetting, VendorUser, VendorActivityLog,
 │                            SatusehatCredential (pusat)
-│                            User, Polyclinic, AuditLog, Patient, PatientConsent,
+│                            User, Polyclinic, AuditLog, Patient, PatientConsent, QueueEntry,
 │                            SatusehatPayloadArchive (tenant)
 │                            ClinicalModel ← induk model klinis (S2)
 │                            Concerns/Auditable, Builders/ClinicalBuilder
@@ -1461,7 +1495,8 @@ app/
     │                        FakeSatusehat, OperationOutcome, SatusehatPatient, MaskedName
     ├── Patients/            Nik, MedicalRecordNumberGenerator, PatientRegistrar,
     │                        NikLookupReceipt, DuplicatePatientFinder, PatientSearch
-    ├── Sequence.php         penghitung atomik per klinik
+    ├── Queue/               QueueTicketIssuer ← satu-satunya jalan menerbitkan nomor antrian
+    ├── Sequence.php         penghitung atomik per klinik (nomor RM, nomor antrian)
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
     │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules
     ├── Audit/AuditLogger.php  satu-satunya jalan menulis jejak audit klinik
@@ -1535,6 +1570,7 @@ tanpa informasi baru.
 | 34 | Rekam IHS dipilih dari `active` + identifier `ihs-number`; lebih dari satu = ambigu | Sandbox mengembalikan sampai 40 resource per NIK, urutan tidak dijamin, dan pernah dua rekam IHS aktif untuk satu NIK | Entri pertama; rekam terbaru menurut `meta.lastUpdated` |
 | 35 | Hasil pencarian NIK dibawa browser sebagai kuitansi terenkripsi yang mengikat klinik + NIK | Simpan tidak boleh menunggu SATUSEHAT; tidak ada yang disimpan sebelum persetujuan; IHS tidak boleh berasal dari isian browser | Lookup di dalam request simpan; hasil di cache/sesi server; IHS dikirim ke browser lalu dikirim balik |
 | 36 | Nama tersamar dicocokkan ketat (jumlah kata sama, awalan per kata) | Salah pasang IHS = rekam medis terkirim atas nama orang lain; tertunda hanya berarti ditinjau | Cocok sebagian kata; petugas boleh memaksa pasang IHS |
+| 37 | Nomor antrian dari `Sequence` per poli per tanggal klinik, bukan `lockForUpdate` pada baris penghitung | Sama dengan nomor RM (keputusan #31): satu pernyataan atomik, sudah teruji paralel; baris penghitung hari baru belum ada untuk dikunci | `lockForUpdate` seperti rencana awal S2-06; `MAX(number)+1`; job reset tengah malam |
 
 ---
 
@@ -1568,8 +1604,10 @@ tanpa informasi baru.
   ada UI untuk teks persetujuan per klinik (hanya `tenant_settings`).
 - **Ambang kemiripan duplikat** (85% nama, 80% nama ibu) belum diuji dengan data
   pendaftaran sungguhan.
-- **Pendaftaran berhenti sebelum nomor antrian**; langkah poli → antrian
-  menyambung di S2-06. AC M1 (< 20 detik / < 60 detik) baru bisa diukur setelah itu.
+- **AC M1 (NIK → nomor antrian < 20 detik pasien lama, < 60 detik pasien baru)
+  belum diukur** dengan petugas sungguhan; alurnya utuh sejak S2-06.
+- **Layar petugas antrian** (panggil/layani/selesai, S2-07) dan **display ruang
+  tunggu** (S2-09) belum ada; sampai itu, status antrian hanya berubah lewat kode.
 - **Pemilih environment SATUSEHAT** (staging/production, FR-M0.5) baru ada di
   model (`tenant_settings.satusehat.environment`), belum di UI. Sengaja: production
   baru relevan di paket Pra-Pilot.

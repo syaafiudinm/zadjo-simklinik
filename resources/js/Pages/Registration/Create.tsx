@@ -48,8 +48,13 @@ interface Props {
     sexes: Option[];
     temporaryReasons: string[];
     satusehat: { configured: boolean; fakeMode: boolean };
+    /** Pasien yang sedang diantrikan (dari `?patient=`). */
     registered: PatientSummary | null;
+    justRegistered: boolean;
     possibleDuplicates: PatientSummary[];
+    polyclinics: PolyclinicOption[];
+    queuePriorities: Option[];
+    issuedTicket: Ticket | null;
 }
 
 /** Batas di browser sedikit di atas batas server (3 detik ke SATUSEHAT). */
@@ -110,15 +115,138 @@ function PatientCard({ patient, heading, children }: { patient: PatientSummary; 
     );
 }
 
-/** Langkah antrian. Pengambilan nomor dibangun di S2-06; sampai itu ada, layar ini berhenti di sini. */
-function QueueStep({ onNext }: { onNext: () => void }) {
+interface PolyclinicOption {
+    id: number;
+    name: string;
+    prefix: string;
+    waiting: number;
+}
+
+interface Ticket {
+    id: string;
+    displayCode: string;
+    queueDate: string;
+    issuedAt: string | null;
+    polyclinic: string;
+    priority: string | null;
+    waitingAhead: number;
+    patient: { id: string; name: string; medicalRecordNumber: string };
+}
+
+/** Usia ≥ 60 tahun disarankan prioritas lansia; petugas tetap bisa mengubahnya. */
+function ageOn(birthDate: string, today = new Date()): number {
+    const birth = new Date(`${birthDate}T00:00:00`);
+    let age = today.getFullYear() - birth.getFullYear();
+    const beforeBirthday =
+        today.getMonth() < birth.getMonth() || (today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate());
+    return beforeBirthday ? age - 1 : age;
+}
+
+/** Langkah antrian: pilih poli → ambil nomor (FR-M2.1). */
+function QueueStep({
+    patient,
+    polyclinics,
+    priorities,
+    onNext,
+}: {
+    patient: PatientSummary;
+    polyclinics: PolyclinicOption[];
+    priorities: Option[];
+    onNext: () => void;
+}) {
+    const can = useCan();
+    const elderly = ageOn(patient.birthDate) >= 60;
+    const form = useForm({
+        patient_id: patient.id,
+        polyclinic_id: polyclinics.length === 1 ? String(polyclinics[0].id) : "",
+        priority: elderly ? "elderly" : "none",
+    });
+
+    if (!can("queue.create")) {
+        return (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-slate-600">Anda tidak berhak mengambil nomor antrian.</p>
+                <Button variant="secondary" onClick={onNext}>
+                    Daftarkan pasien berikutnya
+                </Button>
+            </div>
+        );
+    }
+
+    const submit = (event: FormEvent) => {
+        event.preventDefault();
+        form.post("/queue-entries", { preserveScroll: true });
+    };
+
     return (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-600">Pilih poli dan ambil nomor antrian — tersedia setelah modul antrian (S2-06).</p>
-            <Button variant="secondary" onClick={onNext} autoFocus>
-                Daftarkan pasien berikutnya
-            </Button>
-        </div>
+        <form onSubmit={submit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+                <SelectField
+                    label="Poli tujuan"
+                    required
+                    autoFocus
+                    value={form.data.polyclinic_id}
+                    onChange={(e) => form.setData("polyclinic_id", e.target.value)}
+                    error={form.errors.polyclinic_id ?? form.errors.patient_id}
+                >
+                    <option value="" disabled>
+                        Pilih poli…
+                    </option>
+                    {polyclinics.map((p) => (
+                        <option key={p.id} value={p.id}>
+                            {p.name} ({p.prefix}) — {p.waiting} menunggu
+                        </option>
+                    ))}
+                </SelectField>
+                <SelectField
+                    label="Prioritas"
+                    value={form.data.priority}
+                    onChange={(e) => form.setData("priority", e.target.value)}
+                    error={form.errors.priority}
+                    hint={elderly ? "Usia 60 tahun ke atas — disarankan prioritas lansia." : undefined}
+                >
+                    {priorities.map((p) => (
+                        <option key={p.value} value={p.value}>
+                            {p.label}
+                        </option>
+                    ))}
+                </SelectField>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+                <Button type="submit" disabled={form.processing || polyclinics.length === 0}>
+                    {form.processing ? "Mengambil…" : "Ambil nomor antrian"}
+                </Button>
+                <Button variant="ghost" onClick={onNext}>
+                    Lewati — pasien berikutnya
+                </Button>
+                {polyclinics.length === 0 && <p className="text-sm text-rose-700">Tidak ada poli aktif.</p>}
+            </div>
+        </form>
+    );
+}
+
+function TicketCard({ ticket, onNext }: { ticket: Ticket; onNext: () => void }) {
+    return (
+        <section className="space-y-5">
+            <div className="print-only-ticket mx-auto max-w-sm rounded-lg border-2 border-slate-900 bg-white p-6 text-center">
+                <p className="text-sm font-medium text-slate-600">{ticket.polyclinic}</p>
+                <p className="my-3 font-mono text-6xl font-bold tracking-tight">{ticket.displayCode}</p>
+                {ticket.priority && <p className="text-sm font-semibold uppercase">Prioritas: {ticket.priority}</p>}
+                <p className="mt-3 text-sm">{ticket.patient.name}</p>
+                <p className="font-mono text-xs text-slate-600">{ticket.patient.medicalRecordNumber}</p>
+                <p className="mt-3 text-xs text-slate-500">
+                    {formatDate(ticket.queueDate)} · {ticket.waitingAhead} antrian di depan
+                </p>
+            </div>
+            <div className="flex justify-center gap-3">
+                <Button variant="secondary" onClick={() => window.print()}>
+                    Cetak karcis
+                </Button>
+                <Button onClick={onNext} autoFocus>
+                    Daftarkan pasien berikutnya
+                </Button>
+            </div>
+        </section>
     );
 }
 
@@ -129,7 +257,11 @@ export default function RegistrationCreate({
     temporaryReasons,
     satusehat,
     registered,
+    justRegistered,
     possibleDuplicates,
+    polyclinics,
+    queuePriorities,
+    issuedTicket,
 }: Props) {
     const [nikInput, setNikInput] = useState("");
     const [searching, setSearching] = useState(false);
@@ -208,12 +340,21 @@ export default function RegistrationCreate({
         form.post("/registration", { preserveScroll: true });
     };
 
+    if (issuedTicket) {
+        return (
+            <AppShell title="Pendaftaran">
+                <Head title="Pendaftaran" />
+                <TicketCard ticket={issuedTicket} onNext={startOver} />
+            </AppShell>
+        );
+    }
+
     if (registered) {
         return (
             <AppShell title="Pendaftaran">
                 <Head title="Pendaftaran" />
-                <PatientCard patient={registered} heading="Pasien baru tersimpan">
-                    <QueueStep onNext={startOver} />
+                <PatientCard patient={registered} heading={justRegistered ? "Pasien baru tersimpan" : "Ambil nomor antrian"}>
+                    <QueueStep patient={registered} polyclinics={polyclinics} priorities={queuePriorities} onNext={startOver} />
                 </PatientCard>
             </AppShell>
         );
@@ -297,7 +438,7 @@ export default function RegistrationCreate({
 
                 {lookup?.status === "existing" && (
                     <PatientCard patient={lookup.patient} heading="Pasien lama — sudah terdaftar di klinik ini">
-                        <QueueStep onNext={startOver} />
+                        <QueueStep patient={lookup.patient} polyclinics={polyclinics} priorities={queuePriorities} onNext={startOver} />
                     </PatientCard>
                 )}
                 {lookup?.status === "found" && (

@@ -9,9 +9,11 @@ use App\Http\Requests\Auth\LoginRequest;
 use App\Models\AuditLog;
 use App\Models\Patient;
 use App\Models\Polyclinic;
+use App\Models\QueueEntry;
 use App\Models\SatusehatPayloadArchive;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\Queue\QueueTicketIssuer;
 use App\Support\Satusehat\FakeSatusehat;
 use App\Support\Satusehat\SatusehatClient;
 use App\Support\Satusehat\SatusehatTokenProvider;
@@ -868,4 +870,28 @@ it('tidak membuka maupun mengubah pasien klinik A lewat subdomain klinik B, wala
     foreach ([$a, $b] as $tenant) {
         $tenant->run(fn () => expect(AuditLog::query()->whereIn('event', [AuditEvent::Viewed, AuditEvent::Amended])->count())->toBe(0));
     }
+});
+
+it('menomori antrian setiap klinik sendiri-sendiri dan menolak pasien klinik lain', function () {
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+
+    $issue = fn (Tenant $tenant) => $tenant->run(fn () => app(QueueTicketIssuer::class)
+        ->issue(Patient::factory()->create(), Polyclinic::where('code', 'UMUM')->firstOrFail())->display_code);
+
+    // Penghitung hidup di database klinik masing-masing.
+    expect([$issue($a), $issue($a), $issue($b)])->toBe(['A-001', 'A-002', 'A-001']);
+
+    // Id pasien dan poli klinik A dikirim ke klinik B: validasi `exists`
+    // memeriksa database B, jadi ditolak sebelum penerbit nomor dipanggil.
+    $patientA = $a->run(fn () => Patient::factory()->create());
+    $poliA = $a->run(fn () => Polyclinic::where('code', 'UMUM')->firstOrFail());
+    $registrarB = $this->createTenantUser($b, 'registrar');
+
+    $this->actingAs($registrarB)
+        ->post($this->tenantUrl($b, '/queue-entries'), ['patient_id' => $patientA->id, 'polyclinic_id' => $poliA->id, 'priority' => 'none'])
+        ->assertSessionHasErrors('patient_id');
+
+    $a->run(fn () => expect(QueueEntry::count())->toBe(2));
+    $b->run(fn () => expect(QueueEntry::count())->toBe(1));
 });

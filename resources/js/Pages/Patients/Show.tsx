@@ -39,8 +39,19 @@ interface Amendment {
     changes: { field: string; old: unknown; new: unknown }[];
 }
 
+interface QueueVisit {
+    id: string;
+    queueDate: string;
+    displayCode: string;
+    polyclinic: string | null;
+    status: { value: string; label: string };
+    priority: string | null;
+}
+
 interface Props {
     patient: PatientDetail;
+    /** null = pengguna tidak berhak melihat antrian (queue.view). */
+    queueHistory: QueueVisit[] | null;
     /** null = pengguna tidak berhak melihat persetujuan (consent.view). */
     consents: Consent[] | null;
     amendments: Amendment[];
@@ -80,7 +91,7 @@ function Item({ label, children, mono = false }: { label: string; children: Reac
     );
 }
 
-export default function PatientsShow({ patient, consents, amendments }: Props) {
+export default function PatientsShow({ patient, consents, amendments, queueHistory }: Props) {
     const can = useCan();
 
     return (
@@ -97,6 +108,14 @@ export default function PatientsShow({ patient, consents, amendments }: Props) {
                     <Link href="/patients" className="rounded-md px-4 py-2 text-sm text-slate-600 hover:bg-slate-100">
                         Kembali ke daftar
                     </Link>
+                    {can("queue.create") && (
+                        <Link
+                            href={`/registration?patient=${patient.id}`}
+                            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+                        >
+                            Ambil nomor antrian
+                        </Link>
+                    )}
                     {can("patient.update") && (
                         <Link
                             href={`/patients/${patient.id}/edit`}
@@ -127,9 +146,37 @@ export default function PatientsShow({ patient, consents, amendments }: Props) {
                         </dl>
                     </Section>
 
-                    <Section title="Riwayat antrian">
-                        <p className="text-sm text-slate-500">Tersedia setelah modul antrian (S2-06).</p>
-                    </Section>
+                    {queueHistory !== null && (
+                        <Section title="Riwayat antrian">
+                            {queueHistory.length === 0 ? (
+                                <p className="text-sm text-slate-500">Belum pernah mengambil nomor antrian.</p>
+                            ) : (
+                                <table className="min-w-full text-sm">
+                                    <thead className="text-left text-xs uppercase tracking-wide text-slate-500">
+                                        <tr>
+                                            <th scope="col" className="pb-2 pr-4">Tanggal</th>
+                                            <th scope="col" className="pb-2 pr-4">Nomor</th>
+                                            <th scope="col" className="pb-2 pr-4">Poli</th>
+                                            <th scope="col" className="pb-2">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                        {queueHistory.map((visit) => (
+                                            <tr key={visit.id}>
+                                                <td className="py-2 pr-4">{formatDate(visit.queueDate)}</td>
+                                                <td className="py-2 pr-4 font-mono">{visit.displayCode}</td>
+                                                <td className="py-2 pr-4">{visit.polyclinic ?? "—"}</td>
+                                                <td className="py-2">
+                                                    {visit.status.label}
+                                                    {visit.priority && <span className="ml-1 text-xs text-amber-700">· {visit.priority}</span>}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </Section>
+                    )}
 
                     <Section title="Riwayat perubahan identitas">
                         {amendments.length === 0 ? (

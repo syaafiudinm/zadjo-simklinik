@@ -88,6 +88,8 @@ return [
             // Antrian adalah riwayat kunjungan: nomor yang batal tetap
             // tercatat, tidak pernah dihapus (S2-06).
             'queue_entries' => ['SELECT', 'INSERT', 'UPDATE'],
+            // Token display ruang tunggu: dicabut, tidak dihapus (S2-09).
+            'queue_displays' => ['SELECT', 'INSERT', 'UPDATE'],
             // Penghitung nomor RM & antrian: tidak pernah dihapus, supaya
             // nomor yang sudah terbit tidak terbit ulang.
             'sequences' => ['SELECT', 'INSERT', 'UPDATE'],

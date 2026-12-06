@@ -13,6 +13,7 @@ use App\Jobs\RetryPendingIhs;
 use App\Models\AuditLog;
 use App\Models\Patient;
 use App\Models\Polyclinic;
+use App\Models\QueueDisplay;
 use App\Models\QueueEntry;
 use App\Models\SatusehatPayloadArchive;
 use App\Models\Tenant;
@@ -806,6 +807,32 @@ it('mencari ulang IHS hanya pasien klinik pemilik job, dengan kredensial klinik 
     });
 
     FakeSatusehat::up();
+});
+
+it('tidak membuka antrian klinik lain dengan token display', function () {
+    // "Selesai kalau" S2-09.
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+
+    [, $tokenA] = $a->run(fn () => QueueDisplay::issue('TV A', null, User::firstOrFail()));
+    [, $tokenB] = $b->run(fn () => QueueDisplay::issue('TV B', null, User::firstOrFail()));
+    $a->run(fn () => app(QueueTicketIssuer::class)->issue(Patient::factory()->create(), Polyclinic::where('code', 'GIGI')->firstOrFail()));
+
+    // Token klinik A di subdomain klinik B: dicari di database B, tidak ada.
+    $this->get($this->tenantUrl($b, "/display/{$tokenA}"))
+        ->assertNotFound()
+        ->assertInertia(fn (AssertableInertia $p) => $p->component('Display/Unavailable'));
+
+    // Display B hanya melihat antrian B (kosong), walau klinik A punya G-001.
+    $this->freshProcess();
+    $this->get($this->tenantUrl($b, "/display/{$tokenB}"))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $p) => $p->where('board.polyclinics', fn ($polis) => collect($polis)->every(fn ($p) => $p['current'] === null && $p['next'] === [])));
+
+    $this->freshProcess();
+    $this->get($this->tenantUrl($a, "/display/{$tokenA}"))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $p) => $p->where('board.polyclinics', fn ($polis) => collect($polis)->firstWhere('name', 'Poli Gigi')['next'] === ['G-001']));
 });
 
 it('menyimpan token SATUSEHAT setiap klinik di kunci cache terpisah', function () {

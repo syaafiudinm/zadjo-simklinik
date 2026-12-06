@@ -355,6 +355,14 @@ queue_entries  (tanpa DELETE — riwayat kunjungan)
 **Jebakan**
 Ketersediaan suara `id-ID` berbeda-beda per perangkat dan browser. Browser juga sering memblokir audio sebelum ada interaksi pengguna, jadi display butuh satu klik "Aktifkan suara" saat pertama dibuka. Uji di perangkat sungguhan sebelum menjanjikan fitur ini ke klinik.
 
+
+**Catatan implementasi**
+- Token 48 karakter, disimpan hash SHA-256, tampil sekali; dicabut =
+  `revoked_at` (ARCHITECTURE keputusan #41). Menu: Pengaturan → Display.
+- Layar hanya kode nomor + poli; jenis prioritas juga tidak ditampilkan
+  (ibu hamil/disabilitas = informasi kesehatan).
+- Pengumuman: chime lalu suara `id-ID` bila ada; panggil ulang diumumkan lagi.
+- Belum diuji di TV/Android sungguhan.
 ---
 
 ### S2-10 — Suite Isolasi Butir 10: SATUSEHAT & Antrian (3j)

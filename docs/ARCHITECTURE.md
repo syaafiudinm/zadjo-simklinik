@@ -465,6 +465,7 @@ Kebijakan hak ada di `config/simklinik.php → database_grants`:
 | `patient_consents` | `SELECT, INSERT` — append-only |
 | `sequences` | `SELECT, INSERT, UPDATE` — nomor yang terbit tidak terbit ulang |
 | `queue_entries` | `SELECT, INSERT, UPDATE` — riwayat kunjungan, nomor batal tetap tercatat |
+| `queue_displays` | `SELECT, INSERT, UPDATE` — token display dicabut, tidak dihapus |
 | `satusehat_payload_archives` | `SELECT, INSERT, DELETE` — tidak pernah diubah; `DELETE` hanya untuk pemangkasan retensi (bukan rekam medis) |
 | tabel klinis berikutnya | **wajib** tanpa `DELETE` — `AuditTrailTest` gagal kalau model `ClinicalModel` baru lupa didaftarkan |
 
@@ -704,6 +705,30 @@ sequenceDiagram
   yang menunggu) → karcis yang bisa dicetak (`.print-only-ticket`). Detail
   pasien menautkan ke langkah yang sama dan menampilkan riwayat antrian
   (`queue.view`).
+
+**Display ruang tunggu** (`queue_displays`, S2-09, FR-M2.3, FR-M2.4,
+keputusan #41).
+
+- **Token per TV**, dibuat dan dicabut admin klinik di Pengaturan → Display
+  (`clinic_setting.*`). Token 48 karakter acak; database menyimpan SHA-256-nya,
+  URL lengkap tampil sekali. Dicabut = `revoked_at`, langsung ditolak pada
+  polling berikutnya (layar berganti ke "Display ini tidak aktif").
+- **`GET /display/{token}`** di dalam grup tenant (subdomain, status klinik,
+  sesi) tetapi di luar `auth`. Token dicari di database klinik dari subdomain,
+  jadi token klinik A di subdomain B tidak ditemukan. Pola rute
+  `[A-Za-z0-9]{48}`; batas laju 60/menit per token (`queue-display`).
+  `last_seen_at` diperbarui paling sering sekali per menit, tanpa audit.
+- **Isi layar dibangun field per field**: per poli hanya kode nomor sekarang
+  (dipanggil/dilayani) dan 4 nomor berikutnya dalam urutan panggil. Tanpa nama,
+  nomor RM, id pasien, atau jenis prioritas — query-nya bahkan tidak memuat
+  kolom `patient_id`. Diuji dengan memeriksa HTML respons.
+- **Pengumuman**: antrian berstatus dipanggil dalam 2 menit terakhir, dengan
+  kunci `<id>:<call_count>` — panggil ulang menghasilkan kunci baru. Browser
+  menandai kunci yang sudah ada saat layar dibuka (tidak mengumumkan yang
+  lama), lalu mengantre yang baru: chime WebAudio, kemudian Web Speech `id-ID`
+  "Nomor antrian A, 7, silakan ke Poli Umum" kalau suaranya tersedia. Satu
+  klik "Aktifkan suara & layar penuh" membuka kunci audio browser.
+- Polling Inertia 2 detik (`only: board`), AC lag < 3 detik.
 
 ### 7.6 Waktu & zona waktu
 
@@ -1316,6 +1341,8 @@ resources/js/
     ├── Registration/Create.tsx   pendaftaran: Cari NIK → isian → persetujuan
     ├── Patients/{Index,Show,Edit}.tsx   daftar, detail (diaudit), amandemen identitas
     ├── Queue/Index.tsx       layar petugas antrian per poli (polling pasif)
+    ├── Display/{Show,Unavailable}.tsx   display ruang tunggu (tanpa login, suara)
+    ├── Settings/Displays.tsx token display ruang tunggu
     └── Errors/{TenantNotFound,TenantSuspended,TenantProvisioning,Forbidden}.tsx
 ```
 
@@ -1635,6 +1662,7 @@ tanpa informasi baru.
 | 37 | Nomor antrian dari `Sequence` per poli per tanggal klinik, bukan `lockForUpdate` pada baris penghitung | Sama dengan nomor RM (keputusan #31): satu pernyataan atomik, sudah teruji paralel; baris penghitung hari baru belum ada untuk dikunci | `lockForUpdate` seperti rencana awal S2-06; `MAX(number)+1`; job reset tengah malam |
 | 38 | "Panggil berikutnya" mengunci baris poli sebagai mutex, lalu kandidat dengan `FOR UPDATE` | Urutan panggil memakai `ORDER BY CASE` (filesort); InnoDB mengunci semua baris yang dipindai, jadi dengan `SKIP LOCKED` pemanggil kedua melewati semuanya dan keliru melihat antrian kosong | `FOR UPDATE SKIP LOCKED` pada antrian; kolom rank tersimpan + indeks; Redis lock |
 | 39 | Prioritas antrian mutlak; saran lansia per klinik, bawaan aktif | Paling sederhana untuk dijelaskan di ruang tunggu; SATUSEHAT tidak mengatur antrian. Selang-seling menunggu permintaan klinik pilot | Selang-seling 1:2; usia ≥ 60 otomatis berprioritas |
+| 41 | Display ruang tunggu lewat token di URL (hash di database), bukan akun TV | TV murah cukup dibuka dari bookmark; tidak ada sesi staf yang bisa dipakai membuka rekam medis dari TV; pencabutan seketika | Akun "display" dengan password; token sekali pakai ditukar cookie; layar petugas diputar ke ruang tunggu |
 | 40 | Jadwal retry IHS diturunkan dari `ihs_attempts` + `ihs_checked_at`; gangguan tingkat klinik tidak menghitung percobaan | Tanpa kolom/migrasi baru; amandemen NIK otomatis memulai ulang jadwal. Batas 14 hari tidak boleh habis karena SATUSEHAT mati | Kolom `ihs_next_attempt_at`; job per pasien; setiap kegagalan = satu percobaan |
 
 ---
@@ -1671,8 +1699,12 @@ tanpa informasi baru.
   pendaftaran sungguhan.
 - **AC M1 (NIK → nomor antrian < 20 detik pasien lama, < 60 detik pasien baru)
   belum diukur** dengan petugas sungguhan; alurnya utuh sejak S2-06.
-- **Display ruang tunggu** (S2-09) belum ada; panggilan baru terlihat di layar
-  petugas.
+- **Suara display belum diuji di TV/Android sungguhan.** Ketersediaan suara
+  `id-ID` berbeda per perangkat; chime adalah cadangannya. Logika pengumuman di
+  browser belum punya test otomatis (belum ada infrastruktur test JS).
+- **Token display ada di URL**, jadi akan tercatat di access log web server
+  produksi. Atur Nginx agar tidak mencatat path `/display/` (atau
+  menyamarkannya) saat S1-11.
 - **Antrian yang tertinggal kemarin** (masih menunggu/dipanggil/dilayani saat
   hari berganti) tidak ditutup otomatis. Layar hanya menampilkan hari ini, jadi
   tidak mengganggu, tetapi laporan kunjungan kelak perlu aturan penutupnya.
@@ -1680,9 +1712,9 @@ tanpa informasi baru.
   staging (S1-11) belum ada. Di produksi butuh cron `schedule:run` tiap menit.
 - **Belum ada UI pengaturan antrian** — `queue.suggest_elderly_priority` baru
   bisa diubah lewat `tenant_settings`.
-- **Polling 3 detik** = 20 request/menit per layar terbuka. Untuk klinik
-  pratama (beberapa layar) tidak masalah; display ruang tunggu (S2-09) sebaiknya
-  dihitung ulang.
+- **Polling**: layar petugas 20 request/menit, display 30 request/menit per
+  layar. Klinik pratama dengan 2 TV + 3 layar petugas ≈ 120 request/menit —
+  ringan, tetapi masuk hitungan `pm.max_children` saat S1-11.
 - **Pemilih environment SATUSEHAT** (staging/production, FR-M0.5) baru ada di
   model (`tenant_settings.satusehat.environment`), belum di UI. Sengaja: production
   baru relevan di paket Pra-Pilot.

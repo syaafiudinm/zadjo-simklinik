@@ -8,10 +8,12 @@ use App\Http\Controllers\Tenant\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Tenant\Auth\NewPasswordController;
 use App\Http\Controllers\Tenant\Auth\PasswordResetLinkController;
 use App\Http\Controllers\Tenant\PatientController;
+use App\Http\Controllers\Tenant\QueueDisplaySettingsController;
 use App\Http\Controllers\Tenant\QueueEntryController;
 use App\Http\Controllers\Tenant\RegistrationController;
 use App\Http\Controllers\Tenant\SatusehatSettingsController;
 use App\Http\Controllers\Tenant\UserController;
+use App\Http\Controllers\Tenant\WaitingRoomDisplayController;
 use App\Http\Middleware\EnforceIdleTimeout;
 use App\Http\Middleware\EnsureTenantIsUsable;
 use App\Http\Middleware\ScopeSessionToTenant;
@@ -80,6 +82,15 @@ Route::domain('{tenant}.'.$centralDomain)
             Route::get('/invitation/{token}', [AcceptInvitationController::class, 'create'])->name('invitation.accept');
             Route::post('/invitation', [AcceptInvitationController::class, 'store'])->name('invitation.store');
         });
+
+        // Display ruang tunggu (S2-09): TV tanpa login staf, lewat token yang
+        // dibuat admin klinik. Di dalam grup tenant — klinik dikenali dari
+        // subdomain dan status klinik tetap berlaku — tetapi di luar `auth`.
+        // Token selalu 48 karakter alfanumerik; selain itu tidak menyentuh database.
+        Route::get('/display/{token}', [WaitingRoomDisplayController::class, 'show'])
+            ->where('token', '[A-Za-z0-9]{48}')
+            ->middleware('throttle:queue-display')
+            ->name('display.show');
 
         Route::middleware(['auth', EnforceIdleTimeout::class])->group(function () {
             Route::get('/', function () {
@@ -178,6 +189,17 @@ Route::domain('{tenant}.'.$centralDomain)
                 ->middleware(['permission:patient.update', 'throttle:patient-lookup'])
                 ->whereUuid('patient')
                 ->name('patients.ihs-lookup');
+
+            Route::get('/settings/displays', [QueueDisplaySettingsController::class, 'index'])
+                ->middleware('permission:clinic_setting.view')
+                ->name('settings.displays');
+            Route::post('/settings/displays', [QueueDisplaySettingsController::class, 'store'])
+                ->middleware('permission:clinic_setting.update')
+                ->name('settings.displays.store');
+            Route::post('/settings/displays/{display}/revoke', [QueueDisplaySettingsController::class, 'revoke'])
+                ->middleware('permission:clinic_setting.update')
+                ->whereNumber('display')
+                ->name('settings.displays.revoke');
 
             Route::get('/settings/satusehat', [SatusehatSettingsController::class, 'show'])
                 ->middleware('permission:satusehat.view')

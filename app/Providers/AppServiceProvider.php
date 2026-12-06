@@ -43,6 +43,13 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(30)->by((tenant()?->getTenantKey() ?? 'central').'|'.($request->user()?->getAuthIdentifier() ?? $request->ip()));
         });
 
+        // Display ruang tunggu (S2-09): polling 2 detik = 30/menit per layar.
+        // Dihitung per token, bukan per IP — beberapa TV satu klinik biasanya
+        // berbagi satu IP publik.
+        RateLimiter::for('queue-display', function (Request $request) {
+            return Limit::perMinute(60)->by((tenant()?->getTenantKey() ?? 'central').'|'.hash('sha256', (string) $request->route('token')));
+        });
+
         Event::subscribe(AuditSecurityEvents::class);
         Event::subscribe(RecordVendorAuthActivity::class);
 

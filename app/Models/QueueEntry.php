@@ -97,6 +97,61 @@ class QueueEntry extends ClinicalModel
     }
 
     /**
+     * Panggil ulang (pasien belum datang ke ruang periksa). Bukan transisi
+     * status — tetap "dipanggil" — tetapi cap waktu panggilan diperbarui,
+     * supaya display ruang tunggu (S2-09) mengumumkannya lagi.
+     *
+     * @throws InvalidQueueTransitionException
+     */
+    public function recall(?Authenticatable $by = null): self
+    {
+        return $this->mutateLocked(function (self $locked) use ($by) {
+            if ($locked->status !== QueueStatus::Called) {
+                throw InvalidQueueTransitionException::recall($locked->display_code, $locked->status);
+            }
+
+            $locked->forceFill(['called_at' => now(), 'call_count' => $locked->call_count + 1]);
+            if ($by !== null) {
+                $locked->handled_by = $by->getAuthIdentifier();
+            }
+        });
+    }
+
+    /**
+     * Mengubah prioritas (FR-M2.7). Hanya selama masih menunggu: setelah
+     * dipanggil, prioritas tidak lagi menentukan apa pun. Perubahannya
+     * tercatat di jejak audit lewat Auditable (nilai lama → baru, oleh siapa).
+     *
+     * @throws InvalidQueueTransitionException
+     */
+    public function changePriority(QueuePriority $priority): self
+    {
+        return $this->mutateLocked(function (self $locked) use ($priority) {
+            if ($locked->status !== QueueStatus::Waiting) {
+                throw InvalidQueueTransitionException::priorityLocked($locked->display_code, $locked->status);
+            }
+
+            $locked->priority = $priority;
+        });
+    }
+
+    /**
+     * Urutan panggil (keputusan S2-07): prioritas mutlak menurut
+     * QueuePriority::rank(), lalu nomor. CASE dibangun dari enum supaya urutan
+     * di SQL tidak pernah menyimpang dari rank().
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder<self>  $query
+     */
+    public function scopeInCallOrder($query): void
+    {
+        $cases = collect(QueuePriority::cases())
+            ->map(fn (QueuePriority $p) => "WHEN '{$p->value}' THEN {$p->rank()}")
+            ->implode(' ');
+
+        $query->orderByRaw("CASE priority {$cases} ELSE 9 END")->orderBy('number');
+    }
+
+    /**
      * @param  callable(self): void  $change
      */
     private function mutateLocked(callable $change): self
@@ -119,6 +174,16 @@ class QueueEntry extends ClinicalModel
     public function patient(): BelongsTo
     {
         return $this->belongsTo(Patient::class);
+    }
+
+    /**
+     * Petugas terakhir yang memanggil / melayani / menyelesaikan.
+     *
+     * @return BelongsTo<User, $this>
+     */
+    public function handler(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'handled_by');
     }
 
     /** @return BelongsTo<Polyclinic, $this> */

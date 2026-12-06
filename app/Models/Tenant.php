@@ -186,6 +186,16 @@ class Tenant extends BaseTenant implements TenantWithDatabase
         ];
     }
 
+    /**
+     * Pendaftaran menyarankan prioritas "Lansia" untuk pasien ≥ 60 tahun
+     * (keputusan S2-07). Hanya saran — petugas tetap bisa mengubahnya — dan
+     * bisa dimatikan klinik yang tidak menerapkan antrian prioritas lansia.
+     */
+    public function suggestsElderlyPriority(): bool
+    {
+        return (bool) $this->setting('queue.suggest_elderly_priority', true);
+    }
+
     /** FR-M21.6 — menit idle sebelum logout otomatis, dijepit ke batas aman. */
     public function idleTimeoutMinutes(): int
     {

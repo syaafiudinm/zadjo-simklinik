@@ -73,6 +73,7 @@ class RegistrationController extends Controller
             // Langkah antrian (S2-06): hanya untuk yang boleh mengambil nomor.
             'polyclinics' => Gate::allows('queue.create') ? $this->polyclinics($issuer) : [],
             'queuePriorities' => array_map(fn (QueuePriority $p) => ['value' => $p->value, 'label' => $p->label()], QueuePriority::cases()),
+            'suggestElderlyPriority' => $tenant->suggestsElderlyPriority(),
             'issuedTicket' => $request->session()->get('issuedTicket'),
         ]);
     }

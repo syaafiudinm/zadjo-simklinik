@@ -636,11 +636,28 @@ sequenceDiagram
   no_show`, `waiting/called → cancelled`, dan `no_show → waiting` (pasien yang
   datang terlambat kembali dengan nomor yang sama). Aturan di enum;
   `QueueEntry::transitionTo()` mengunci baris dan memutuskan dari status di
-  database, bukan dari salinan model pemanggil — dasar penjagaan "dua petugas
-  memanggil pasien yang sama" di S2-07.
+  database, bukan dari salinan model pemanggil.
 - **Prioritas** (`QueuePriority`, FR-M2.7): gawat darurat, lalu lansia / ibu
-  hamil / disabilitas setara, lalu tanpa prioritas (`rank()`). Usia ≥ 60
-  disarankan "Lansia" di layar pendaftaran; petugas tetap memilih.
+  hamil / disabilitas setara, lalu tanpa prioritas (`rank()`); dalam satu
+  tingkat, nomor urut. Prioritas MUTLAK — belum ada selang-seling ("1 prioritas
+  tiap 2 reguler") sampai klinik pilot memintanya. Scope `inCallOrder()`
+  membangun `ORDER BY CASE` dari `rank()`, jadi SQL tidak bisa menyimpang dari
+  enum. Usia ≥ 60 disarankan "Lansia" di pendaftaran bila
+  `tenant_settings.queue.suggest_elderly_priority` (bawaan aktif); petugas tetap
+  memilih. Prioritas hanya bisa diubah selama menunggu; perubahannya diaudit.
+- **Layar petugas** (`/queue`, S2-07, `queue.view`; aksi `queue.update`): tab
+  per poli aktif dengan jumlah menunggu, blok "dipanggil & dilayani", daftar
+  menunggu dalam urutan panggil, dan 30 yang selesai hari ini. Polling Inertia
+  3 detik dengan header `X-Passive-Refresh` (§9.1).
+- **Panggil berikutnya** (`QueueCaller`, keputusan #38): dalam satu transaksi
+  mengunci baris POLI sebagai mutex, lalu memilih kandidat teratas dengan
+  `FOR UPDATE`, lalu `transitionTo(called)`. Kunci poli menjaga dua pemanggil
+  (20 panggilan dari 5 proses paralel → 20 pasien berbeda); kunci kandidat
+  menjaga pemanggil vs. petugas yang sedang membatalkan pasien teratas (diuji
+  dengan proses yang menahan kunci). "Dipanggil" tidak bisa dipicu untuk nomor
+  tertentu lewat endpoint transisi — tidak ada jalan pintas melompati gawat
+  darurat. **Panggil ulang** (`recall()`) tidak mengubah status; ia memperbarui
+  `called_at` dan `call_count` untuk display (S2-09).
 - Model `ClinicalModel`: tanpa hard delete, setiap penerbitan dan perubahan
   status tercatat di jejak audit dengan label `Antrian A-001 <tanggal>`, tanpa
   nama pasien.
@@ -847,6 +864,10 @@ sequenceDiagram
   yang ditinggal.
 - **Heartbeat** menjaga form panjang (misalnya anamnesis) yang diketik tanpa
   pindah halaman agar tidak berujung logout saat disimpan.
+- **Polling bukan aktivitas.** Layar yang memperbarui diri (antrian, S2-07)
+  mengirim header `X-Passive-Refresh`: server tetap menolaknya bila sesi sudah
+  idle, tetapi tidak memperbarui `last_activity_at`. Tanpa itu, layar antrian
+  yang ditinggal terbuka di meja perawat tidak pernah logout dari sisi server.
 
 ### 9.2 Pengikatan sesi ke tenant
 
@@ -1257,6 +1278,7 @@ resources/js/
     ├── AuditLogs/Index.tsx
     ├── Registration/Create.tsx   pendaftaran: Cari NIK → isian → persetujuan
     ├── Patients/{Index,Show,Edit}.tsx   daftar, detail (diaudit), amandemen identitas
+    ├── Queue/Index.tsx       layar petugas antrian per poli (polling pasif)
     └── Errors/{TenantNotFound,TenantSuspended,TenantProvisioning,Forbidden}.tsx
 ```
 
@@ -1496,6 +1518,7 @@ app/
     ├── Patients/            Nik, MedicalRecordNumberGenerator, PatientRegistrar,
     │                        NikLookupReceipt, DuplicatePatientFinder, PatientSearch
     ├── Queue/               QueueTicketIssuer ← satu-satunya jalan menerbitkan nomor antrian
+    │                        QueueCaller ← "panggil berikutnya" dengan kunci per poli
     ├── Sequence.php         penghitung atomik per klinik (nomor RM, nomor antrian)
     ├── Tenancy/             TenantDatabaseManager, TenantDatabaseConfig,
     │                        TenantDatabaseGrants, UuidV7Generator, TenantRegistrationRules
@@ -1571,6 +1594,8 @@ tanpa informasi baru.
 | 35 | Hasil pencarian NIK dibawa browser sebagai kuitansi terenkripsi yang mengikat klinik + NIK | Simpan tidak boleh menunggu SATUSEHAT; tidak ada yang disimpan sebelum persetujuan; IHS tidak boleh berasal dari isian browser | Lookup di dalam request simpan; hasil di cache/sesi server; IHS dikirim ke browser lalu dikirim balik |
 | 36 | Nama tersamar dicocokkan ketat (jumlah kata sama, awalan per kata) | Salah pasang IHS = rekam medis terkirim atas nama orang lain; tertunda hanya berarti ditinjau | Cocok sebagian kata; petugas boleh memaksa pasang IHS |
 | 37 | Nomor antrian dari `Sequence` per poli per tanggal klinik, bukan `lockForUpdate` pada baris penghitung | Sama dengan nomor RM (keputusan #31): satu pernyataan atomik, sudah teruji paralel; baris penghitung hari baru belum ada untuk dikunci | `lockForUpdate` seperti rencana awal S2-06; `MAX(number)+1`; job reset tengah malam |
+| 38 | "Panggil berikutnya" mengunci baris poli sebagai mutex, lalu kandidat dengan `FOR UPDATE` | Urutan panggil memakai `ORDER BY CASE` (filesort); InnoDB mengunci semua baris yang dipindai, jadi dengan `SKIP LOCKED` pemanggil kedua melewati semuanya dan keliru melihat antrian kosong | `FOR UPDATE SKIP LOCKED` pada antrian; kolom rank tersimpan + indeks; Redis lock |
+| 39 | Prioritas antrian mutlak; saran lansia per klinik, bawaan aktif | Paling sederhana untuk dijelaskan di ruang tunggu; SATUSEHAT tidak mengatur antrian. Selang-seling menunggu permintaan klinik pilot | Selang-seling 1:2; usia ≥ 60 otomatis berprioritas |
 
 ---
 
@@ -1606,8 +1631,16 @@ tanpa informasi baru.
   pendaftaran sungguhan.
 - **AC M1 (NIK → nomor antrian < 20 detik pasien lama, < 60 detik pasien baru)
   belum diukur** dengan petugas sungguhan; alurnya utuh sejak S2-06.
-- **Layar petugas antrian** (panggil/layani/selesai, S2-07) dan **display ruang
-  tunggu** (S2-09) belum ada; sampai itu, status antrian hanya berubah lewat kode.
+- **Display ruang tunggu** (S2-09) belum ada; panggilan baru terlihat di layar
+  petugas.
+- **Antrian yang tertinggal kemarin** (masih menunggu/dipanggil/dilayani saat
+  hari berganti) tidak ditutup otomatis. Layar hanya menampilkan hari ini, jadi
+  tidak mengganggu, tetapi laporan kunjungan kelak perlu aturan penutupnya.
+- **Belum ada UI pengaturan antrian** — `queue.suggest_elderly_priority` baru
+  bisa diubah lewat `tenant_settings`.
+- **Polling 3 detik** = 20 request/menit per layar terbuka. Untuk klinik
+  pratama (beberapa layar) tidak masalah; display ruang tunggu (S2-09) sebaiknya
+  dihitung ulang.
 - **Pemilih environment SATUSEHAT** (staging/production, FR-M0.5) baru ada di
   model (`tenant_settings.satusehat.environment`), belum di UI. Sengaja: production
   baru relevan di paket Pra-Pilot.

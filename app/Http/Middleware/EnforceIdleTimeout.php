@@ -30,6 +30,14 @@ class EnforceIdleTimeout
 {
     public const SESSION_KEY = 'last_activity_at';
 
+    /**
+     * Ditandai oleh polling (layar antrian S2-07, dst.). Request seperti ini
+     * tetap ditolak kalau sesi sudah idle, tapi TIDAK dihitung sebagai
+     * aktivitas — kalau dihitung, layar yang ditinggal terbuka di meja
+     * perawat tidak akan pernah logout dari sisi server.
+     */
+    public const PASSIVE_HEADER = 'X-Passive-Refresh';
+
     public function handle(Request $request, Closure $next, string $guard = 'web'): Response
     {
         if (! $request->user($guard)) {
@@ -50,7 +58,9 @@ class EnforceIdleTimeout
                 ->with('status', self::expiredMessage($guard));
         }
 
-        self::touch($request);
+        if (! $request->headers->has(self::PASSIVE_HEADER)) {
+            self::touch($request);
+        }
 
         return $next($request);
     }

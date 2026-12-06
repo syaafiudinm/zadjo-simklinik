@@ -20,6 +20,7 @@ const NAV: NavItem[] = [
     { label: "Pasien", href: "/patients", permission: "patient.view" },
     { label: "Pengguna", href: "/users", permission: "user.view" },
     { label: "Log Audit", href: "/audit-logs", permission: "audit_log.view" },
+    { label: "Display", href: "/settings/displays", permission: "clinic_setting.view" },
     { label: "SATUSEHAT", href: "/settings/satusehat", permission: "satusehat.view" },
 ];
 

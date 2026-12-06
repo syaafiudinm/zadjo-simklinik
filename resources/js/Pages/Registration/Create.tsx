@@ -54,6 +54,8 @@ interface Props {
     possibleDuplicates: PatientSummary[];
     polyclinics: PolyclinicOption[];
     queuePriorities: Option[];
+    /** Pengaturan klinik `queue.suggest_elderly_priority`. */
+    suggestElderlyPriority: boolean;
     issuedTicket: Ticket | null;
 }
 
@@ -147,15 +149,18 @@ function QueueStep({
     patient,
     polyclinics,
     priorities,
+    suggestElderly,
     onNext,
 }: {
     patient: PatientSummary;
     polyclinics: PolyclinicOption[];
     priorities: Option[];
+    suggestElderly: boolean;
     onNext: () => void;
 }) {
     const can = useCan();
-    const elderly = ageOn(patient.birthDate) >= 60;
+    // Hanya saran yang sudah terisi; petugas tetap bisa memilih "Tanpa prioritas".
+    const elderly = suggestElderly && ageOn(patient.birthDate) >= 60;
     const form = useForm({
         patient_id: patient.id,
         polyclinic_id: polyclinics.length === 1 ? String(polyclinics[0].id) : "",
@@ -261,6 +266,7 @@ export default function RegistrationCreate({
     possibleDuplicates,
     polyclinics,
     queuePriorities,
+    suggestElderlyPriority,
     issuedTicket,
 }: Props) {
     const [nikInput, setNikInput] = useState("");
@@ -354,7 +360,7 @@ export default function RegistrationCreate({
             <AppShell title="Pendaftaran">
                 <Head title="Pendaftaran" />
                 <PatientCard patient={registered} heading={justRegistered ? "Pasien baru tersimpan" : "Ambil nomor antrian"}>
-                    <QueueStep patient={registered} polyclinics={polyclinics} priorities={queuePriorities} onNext={startOver} />
+                    <QueueStep patient={registered} polyclinics={polyclinics} priorities={queuePriorities} suggestElderly={suggestElderlyPriority} onNext={startOver} />
                 </PatientCard>
             </AppShell>
         );
@@ -438,7 +444,7 @@ export default function RegistrationCreate({
 
                 {lookup?.status === "existing" && (
                     <PatientCard patient={lookup.patient} heading="Pasien lama — sudah terdaftar di klinik ini">
-                        <QueueStep patient={lookup.patient} polyclinics={polyclinics} priorities={queuePriorities} onNext={startOver} />
+                        <QueueStep patient={lookup.patient} polyclinics={polyclinics} priorities={queuePriorities} suggestElderly={suggestElderlyPriority} onNext={startOver} />
                     </PatientCard>
                 )}
                 {lookup?.status === "found" && (

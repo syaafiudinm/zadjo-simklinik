@@ -297,6 +297,25 @@ queue_entries  (tanpa DELETE — riwayat kunjungan)
 **Selesai kalau**
 - Dua petugas di poli yang sama tidak bisa memanggil pasien yang sama (test konkurensi)
 
+**Keputusan (6 Des 2026, setelah S2-06)**
+- **Urutan panggil: prioritas mutlak.** Gawat darurat → lansia / ibu hamil /
+  disabilitas (setara) → tanpa prioritas; di tingkat yang sama urut nomor
+  (`QueuePriority::rank()`). Selang-seling (mis. 1 prioritas tiap 2 reguler)
+  ditunda sampai klinik pilot memintanya, lalu dijadikan pengaturan per klinik.
+- **Saran "Lansia" untuk usia ≥ 60** (batas UU 13/1998) menjadi pengaturan per
+  klinik `queue.suggest_elderly_priority`, bawaan menyala. Klinik yang
+  mayoritas pasiennya lansia bisa mematikannya supaya prioritas tetap bermakna.
+- SATUSEHAT tidak mengatur antrian; tidak ada aturan prioritas lansia yang
+  dikirim. Pemetaan ke `Encounter` diperiksa ulang di Sprint 3.
+
+**Catatan implementasi**
+- "Panggil berikutnya" mengunci baris poli sebagai mutex, bukan `SKIP LOCKED`
+  (ARCHITECTURE keputusan #38). Diuji: 5 proses × 4 panggilan → 20 pasien
+  berbeda; pemanggil yang bertemu pembatalan yang belum commit melewati pasien
+  itu, bukan gagal.
+- Endpoint transisi tidak menerima `called`: memanggil hanya lewat urutan.
+- Polling mengirim `X-Passive-Refresh` supaya tidak memperpanjang sesi idle.
+
 ---
 
 ### S2-08 — Retry IHS Terjadwal (2j) · *Should*

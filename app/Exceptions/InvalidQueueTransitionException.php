@@ -14,4 +14,14 @@ class InvalidQueueTransitionException extends DomainException
     {
         return new self("Antrian {$displayCode} berstatus {$from->label()} dan tidak dapat diubah menjadi {$to->label()}.");
     }
+
+    public static function recall(string $displayCode, QueueStatus $status): self
+    {
+        return new self("Antrian {$displayCode} berstatus {$status->label()}; hanya antrian yang sedang dipanggil yang bisa dipanggil ulang.");
+    }
+
+    public static function priorityLocked(string $displayCode, QueueStatus $status): self
+    {
+        return new self("Antrian {$displayCode} berstatus {$status->label()}; prioritas hanya bisa diubah selama pasien menunggu.");
+    }
 }

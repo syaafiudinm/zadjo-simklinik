@@ -85,6 +85,9 @@ return [
             'patients' => ['SELECT', 'INSERT', 'UPDATE'],
             // Persetujuan pasien: append-only (FR-M1.8).
             'patient_consents' => ['SELECT', 'INSERT'],
+            // Antrian adalah riwayat kunjungan: nomor yang batal tetap
+            // tercatat, tidak pernah dihapus (S2-06).
+            'queue_entries' => ['SELECT', 'INSERT', 'UPDATE'],
             // Penghitung nomor RM & antrian: tidak pernah dihapus, supaya
             // nomor yang sudah terbit tidak terbit ulang.
             'sequences' => ['SELECT', 'INSERT', 'UPDATE'],

@@ -7,20 +7,26 @@ namespace App\Http\Controllers\Tenant;
 use App\Enums\ConsentMethod;
 use App\Enums\IdentityStatus;
 use App\Enums\IhsPendingReason;
+use App\Enums\QueuePriority;
+use App\Enums\QueueStatus;
 use App\Enums\Sex;
 use App\Exceptions\InvalidNikException;
 use App\Http\Controllers\Controller;
 use App\Models\Patient;
+use App\Models\Polyclinic;
+use App\Models\QueueEntry;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Patients\Nik;
 use App\Support\Patients\NikLookupReceipt;
 use App\Support\Patients\PatientRegistrar;
+use App\Support\Queue\QueueTicketIssuer;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -42,7 +48,7 @@ class RegistrationController extends Controller
         'Pasien tidak sadar, identitas belum diketahui',
     ];
 
-    public function create(Request $request): Response
+    public function create(Request $request, QueueTicketIssuer $issuer): Response
     {
         Gate::authorize('patient.create');
 
@@ -58,8 +64,16 @@ class RegistrationController extends Controller
                 'fakeMode' => (bool) config('satusehat.fake'),
             ],
             // Diisi sekali setelah redirect dari store().
-            'registered' => $request->session()->get('registeredPatient'),
+            // Pasien yang sedang diantrikan: baru disimpan, atau dibuka ulang
+            // dari URL. Hanya ringkasan (tanpa NIK/alamat), jadi bukan akses
+            // rekam medis yang diaudit.
+            'registered' => $this->patientFromQuery($request),
+            'justRegistered' => (bool) $request->session()->get('justRegistered', false),
             'possibleDuplicates' => $request->session()->get('possibleDuplicates', []),
+            // Langkah antrian (S2-06): hanya untuk yang boleh mengambil nomor.
+            'polyclinics' => Gate::allows('queue.create') ? $this->polyclinics($issuer) : [],
+            'queuePriorities' => array_map(fn (QueuePriority $p) => ['value' => $p->value, 'label' => $p->label()], QueuePriority::cases()),
+            'issuedTicket' => $request->session()->get('issuedTicket'),
         ]);
     }
 
@@ -200,9 +214,46 @@ class RegistrationController extends Controller
             throw ValidationException::withMessages(['nik' => $existing ? self::duplicateNikMessage($existing) : 'NIK ini baru saja didaftarkan petugas lain.']);
         }
 
-        return redirect()->route('registration.create')
+        // Pasien dibawa di URL, bukan di flash sesi: kalau pengambilan nomor
+        // antrian sesudahnya gagal validasi, back() kembali ke pasien yang sama.
+        return redirect()->route('registration.create', ['patient' => $patient->id])
             ->with('success', 'Pasien tersimpan dengan nomor rekam medis '.$patient->medical_record_number.'.')
-            ->with('registeredPatient', self::summary($patient));
+            ->with('justRegistered', true);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function patientFromQuery(Request $request): ?array
+    {
+        $id = $request->query('patient');
+
+        if (! is_string($id) || ! Str::isUuid($id)) {
+            return null;
+        }
+
+        $patient = Patient::query()->find($id);
+
+        return $patient !== null ? self::summary($patient) : null;
+    }
+
+    /**
+     * Poli aktif beserta jumlah yang masih menunggu hari ini, supaya petugas
+     * bisa mengarahkan pasien ke poli yang lebih lengang kalau keluhannya
+     * memungkinkan.
+     *
+     * @return list<array{id: int, name: string, prefix: string, waiting: int}>
+     */
+    private function polyclinics(QueueTicketIssuer $issuer): array
+    {
+        $waiting = QueueEntry::query()
+            ->where('queue_date', $issuer->clinicDate())
+            ->whereIn('status', [QueueStatus::Waiting, QueueStatus::Called])
+            ->groupBy('polyclinic_id')
+            ->selectRaw('polyclinic_id, COUNT(*) AS total')
+            ->pluck('total', 'polyclinic_id');
+
+        return Polyclinic::query()->where('is_active', true)->orderBy('name')->get()
+            ->map(fn (Polyclinic $p) => ['id' => $p->id, 'name' => $p->name, 'prefix' => $p->queue_prefix, 'waiting' => (int) ($waiting[$p->id] ?? 0)])
+            ->all();
     }
 
     /** @return array<string, mixed> */

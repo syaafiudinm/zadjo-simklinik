@@ -8,6 +8,7 @@ use App\Http\Controllers\Tenant\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Tenant\Auth\NewPasswordController;
 use App\Http\Controllers\Tenant\Auth\PasswordResetLinkController;
 use App\Http\Controllers\Tenant\PatientController;
+use App\Http\Controllers\Tenant\QueueEntryController;
 use App\Http\Controllers\Tenant\RegistrationController;
 use App\Http\Controllers\Tenant\SatusehatSettingsController;
 use App\Http\Controllers\Tenant\UserController;
@@ -129,6 +130,11 @@ Route::domain('{tenant}.'.$centralDomain)
             Route::post('/registration', [RegistrationController::class, 'store'])
                 ->middleware('permission:patient.create')
                 ->name('registration.store');
+
+            // Ambil nomor antrian (S2-06). Layar petugas antrian di S2-07.
+            Route::post('/queue-entries', [QueueEntryController::class, 'store'])
+                ->middleware('permission:queue.create')
+                ->name('queue-entries.store');
 
             // Pasien (S2-05). Detail dan form ubah membuka SATU rekam medis,
             // jadi akses bacanya dicatat (FR-M22.1); daftar tidak (keputusan #16).

@@ -7,12 +7,14 @@ namespace App\Http\Controllers\Tenant;
 use App\Enums\AuditEvent;
 use App\Enums\IdentityStatus;
 use App\Enums\IhsPendingReason;
+use App\Enums\QueuePriority;
 use App\Enums\Sex;
 use App\Exceptions\InvalidNikException;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Patient;
 use App\Models\PatientConsent;
+use App\Models\QueueEntry;
 use App\Models\User;
 use App\Support\Patients\Nik;
 use App\Support\Patients\PatientSearch;
@@ -83,6 +85,7 @@ class PatientController extends Controller
             // pasien, tetapi tidak perlu membaca riwayat persetujuannya.
             'consents' => $user->can('consent.view') ? self::consents($patient) : null,
             'amendments' => self::amendments($patient),
+            'queueHistory' => $user->can('queue.view') ? self::queueHistory($patient) : null,
         ]);
     }
 
@@ -231,6 +234,31 @@ class PatientController extends Controller
             'recordedBy' => $recorders[$consent->recorded_by] ?? null,
             'recordedAt' => $consent->recorded_at->toIso8601String(),
         ])->values()->all();
+    }
+
+    /**
+     * Kunjungan terakhir lewat antrian, terbaru dulu.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function queueHistory(Patient $patient): array
+    {
+        return QueueEntry::query()
+            ->with('polyclinic:id,name')
+            ->where('patient_id', $patient->getKey())
+            ->orderByDesc('queue_date')
+            ->orderByDesc('created_at')
+            ->limit(20)
+            ->get()
+            ->map(fn (QueueEntry $entry) => [
+                'id' => $entry->id,
+                'queueDate' => $entry->queue_date->toDateString(),
+                'displayCode' => $entry->display_code,
+                'polyclinic' => $entry->polyclinic?->name,
+                'status' => ['value' => $entry->status->value, 'label' => $entry->status->label()],
+                'priority' => $entry->priority === QueuePriority::None ? null : $entry->priority->label(),
+            ])
+            ->all();
     }
 
     /**

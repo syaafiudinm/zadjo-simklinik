@@ -165,12 +165,12 @@ it('memasang nomor IHS dan mencatat persetujuan bila nama cocok dengan nama ters
     $this->connectSatusehat($this->tenant);
     $receipt = searchNik($this, ARDIANTO_NIK)->json('receipt');
 
-    submitRegistration($this, registration(['lookup_receipt' => $receipt]))
+    $response = submitRegistration($this, registration(['lookup_receipt' => $receipt]))
         ->assertSessionHasNoErrors()
-        ->assertRedirect($this->tenantUrl($this->tenant, '/registration'))
-        ->assertSessionHas('registeredPatient.identityStatus.value', 'verified');
+        ->assertSessionHas('justRegistered', true);
 
     $patient = solePatient($this->tenant);
+    $response->assertRedirect($this->tenantUrl($this->tenant, '/registration?patient='.$patient->id));
     expect($patient->identity_status)->toBe(IdentityStatus::Verified)
         ->and($patient->ihs_number)->toBe(ARDIANTO_IHS)
         ->and($patient->ihs_pending_reason)->toBeNull()

@@ -378,6 +378,18 @@ Tambahkan ke `tests/Feature/TenantIsolationTest.php`:
 
 Aturan S1 tetap: tulis test-nya, pastikan gagal, baru perbaiki. Lakukan uji mutasi pada kunci cache token (buang id tenant dari kunci → test 1 dan 2 wajib merah).
 
+**Catatan implementasi (7 Des 2026)**
+- Uji mutasi wajib awalnya **hanya** memerahkan test bentuk kunci; test worker
+  tetap hijau karena kedua klinik memakai Client ID berbeda. Ditambah test
+  perilaku: Client ID sama, secret klinik B dicabut → job B harus gagal, bukan
+  menumpang token A. Kini keduanya merah di bawah mutasi.
+- Test sapuan butir 6 menemukan celah sungguhan: **Client ID tercatat utuh di
+  Log Audit** (append-only, dibaca admin klinik). Kini dicatat tersamar seperti
+  layar pengaturan. Baris audit lama di database dev masih memuat Client ID
+  utuh — belum ada klinik sungguhan.
+- Fixture job lookup kini juga membaca `Organization/{id}`, supaya
+  `organization_id` per request ikut terbukti (bentuk Encounter Sprint 3).
+
 ---
 
 ## 7. Jadwal Harian

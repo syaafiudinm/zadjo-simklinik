@@ -1233,7 +1233,8 @@ flowchart LR
 **Kredensial** (FR-M0.1) diisi `clinic_admin` di Pengaturan → SATUSEHAT
 (`satusehat.view` / `satusehat.update`). Client Secret tidak pernah dikirim balik
 ke browser; Client ID ditampilkan tersamar. Perubahan kredensial dicatat di jejak
-audit klinik dengan secret disamarkan, membatalkan status terverifikasi, dan
+audit klinik dengan secret disamarkan dan Client ID tersamar seperti di layar
+(`••••••••c91`, sejak S2-10 — sebelumnya utuh), membatalkan status terverifikasi, dan
 membuang token lama. "Uji koneksi" membaca `Organization/{organization_id}`:
 satu panggilan membuktikan SATUSEHAT terjangkau, kredensial diterima, dan
 Organization ID cocok, dengan pesan berbeda untuk tiap penyebab. Gangguan
@@ -1410,7 +1411,7 @@ ke sini (bukan disalin), supaya tidak ada dua versi yang menyimpang.
 | 7 | Koneksi pusat tak bisa query tabel klinis | Nama tabel berkualifikasi, `CREATE DATABASE`, `mysql.user` ditolak MySQL; tenant tidak pernah memakai kredensial admin |
 | 8 | Celah yang pernah ditemukan | Throttle login lintas klinik, cache permission spatie, role kustom, broker password di satu proses, jejak audit per klinik |
 | 9 | Panel vendor (S1-10) | Cookie vendor di klinik dan cookie klinik di panel/Horizon/landing → tamu, sesi dihapus dari store; status klinik A tidak menyentuh B; panel hanya mengirim query lewat koneksi pusat |
-| 10 | SATUSEHAT & pasien (S2) | Job lookup A/B/A di **worker Redis sungguhan** yang semula di konteks B: setiap panggilan FHIR membawa token client_id klinik pemiliknya, arsip di database pemiliknya, payload job tanpa kredensial; kunci token berbeda walau client_id sama; halaman pengaturan hanya melihat/mengubah kredensial sendiri; klien tak bisa dibuat dari pusat; pasien & nomor RM per klinik, koneksi pusat ditolak membaca `patients` |
+| 10 | SATUSEHAT & pasien (S2, S2-10) | Job lookup A/B/A di **worker Redis sungguhan** yang semula di konteks B: setiap panggilan FHIR membawa token klinik pemiliknya, request `Organization/{id}` membawa organisasi DAN token klinik yang sama, permintaan token membawa Client ID/Secret pemiliknya, arsip di database pemiliknya. **Client ID sama di dua klinik, secret B dicabut** → job B gagal, tidak menumpang token A (uji mutasi kunci cache wajib merah). Tabel Sprint 2 (`patients`, `patient_consents`, `queue_entries`, `queue_displays`, `satusehat_payload_archives`, `sequences`) klinik A ditolak MySQL dari klinik B dan dari pusat. Client ID, Secret, dan access token tidak muncul di 10 halaman (props Inertia), payload job, rekaman Horizon, maupun arsip. Retry IHS, antrian, token display, dan pasien per klinik |
 
 Aturan: celah isolasi baru → test di sini dulu, pastikan gagal, baru perbaiki.
 

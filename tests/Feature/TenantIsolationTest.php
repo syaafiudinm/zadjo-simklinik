@@ -694,6 +694,20 @@ it('hanya menyentuh database pusat saat melayani panel vendor', function () {
 // (satu tabel untuk semua klinik), jadi tidak ada pemisahan fisik yang
 // menolong di sini: yang menjaga adalah relasi tenant aktif, kunci cache
 // token, dan penjaga konteks di klien.
+//
+// Peta S2-10 → test di bagian ini:
+//  1. token per klinik       — "kunci cache terpisah", "Client ID-nya sama"
+//  2. worker Redis diselang  — "memakai kredensial dan token klinik pemilik
+//                              job" (token, organization_id, Client ID per
+//                              request), "Client ID-nya sama", "mencari ulang IHS"
+//  3. arsip tak terjangkau   — "data Sprint 2 klinik lain", jumlah arsip per
+//                              klinik di test worker
+//  4. antrian & NIK          — "menomori antrian", "memisahkan pasien"
+//  5. token display          — "token display"
+//  6. kredensial tersembunyi — "tidak pernah menampilkan kredensial"
+//
+// Uji mutasi wajib: buang id tenant dari SatusehatTokenProvider::cacheKey()
+// → "kunci cache terpisah" DAN "Client ID-nya sama" merah.
 
 it('memakai kredensial dan token klinik pemilik job SATUSEHAT, apa pun konteks terakhir worker', function () {
     FakeSatusehat::register();
@@ -748,9 +762,87 @@ it('memakai kredensial dan token klinik pemilik job SATUSEHAT, apa pun konteks t
         'Bearer '.FakeSatusehat::tokenFor('client-klinik-a'),
     ]);
 
-    // Arsip tertulis di database klinik pemiliknya.
-    $a->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(2));
-    $b->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(1));
+    // Request yang membawa organization_id (seperti Encounter kelak) memakai
+    // organisasi DAN token klinik yang sama — tidak pernah organisasi A
+    // dengan token B.
+    $organizations = collect(Http::recorded())
+        ->filter(fn ($pair) => str_contains($pair[0]->url(), '/Organization/'))
+        ->map(fn ($pair) => [basename(parse_url($pair[0]->url(), PHP_URL_PATH)), $pair[0]->header('Authorization')[0]])
+        ->values()
+        ->all();
+    expect($organizations)->toBe([
+        ['org-klinik-a', 'Bearer '.FakeSatusehat::tokenFor('client-klinik-a')],
+        ['org-klinik-b', 'Bearer '.FakeSatusehat::tokenFor('client-klinik-b')],
+        ['org-klinik-a', 'Bearer '.FakeSatusehat::tokenFor('client-klinik-a')],
+    ]);
+
+    // Permintaan token: satu per klinik (token A dipakai ulang dari cache),
+    // masing-masing dengan Client ID dan Secret klinik itu sendiri.
+    $tokenRequests = collect(Http::recorded())
+        ->filter(fn ($pair) => str_contains($pair[0]->url(), '/accesstoken'))
+        ->map(fn ($pair) => [$pair[0]->data()['client_id'], $pair[0]->data()['client_secret']])
+        ->values()
+        ->all();
+    expect($tokenRequests)->toBe([['client-klinik-a', 'rahasia-klinik-a'], ['client-klinik-b', 'rahasia-klinik-b']]);
+
+    // Arsip tertulis di database klinik pemiliknya (pencarian + organisasi).
+    $a->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(4));
+    $b->run(fn () => expect(SatusehatPayloadArchive::count())->toBe(2));
+
+    FakeSatusehat::up();
+});
+
+it('tidak pernah memakai token klinik lain walau Client ID-nya sama, apa pun konteks terakhir worker', function () {
+    // S2-10 butir 1–2. Kredensial sandbox sering dipakai bersama untuk demo:
+    // Client ID sama, jadi sidik Client ID di kunci cache tidak memisahkan apa
+    // pun — hanya id tenant yang memisahkan. Secret klinik B sudah dicabut:
+    // job B harus GAGAL, bukan diam-diam menumpang token yang diterbitkan
+    // untuk klinik A.
+    FakeSatusehat::register();
+    LookupPatientInSatusehat::$results = [];
+
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $this->connectSatusehat($a, ['client_id' => 'client-bersama']);
+    $this->connectSatusehat($b, ['client_id' => 'client-bersama', 'client_secret' => 'rahasia-salah-klinik-b']);
+
+    $queue = $this->queueName;
+    $dispatch = function (Tenant $tenant, string $nik) use ($queue): void {
+        $tenant->run(function () use ($nik, $queue) {
+            LookupPatientInSatusehat::dispatch($nik)->onConnection('redis')->onQueue($queue);
+        });
+    };
+    $dispatch($a, '9271060312000001');
+    $dispatch($b, '9204014804000002');
+    $dispatch($a, '9104224509000003');
+
+    tenancy()->initialize($b);
+    runWorker($this);
+    if (tenancy()->initialized) {
+        tenancy()->end();
+    }
+
+    // A berhasil dua kali; B gagal karena secret-nya ditolak.
+    expect(array_column(LookupPatientInSatusehat::$results, 'tenant'))->toBe(['klinik-a', 'klinik-a']);
+
+    $failed = failedJobs($queue);
+    expect($failed)->toHaveCount(1)
+        ->and(json_decode($failed->first()->payload, true)['tenant_id'])->toBe($b->id)
+        ->and($failed->first()->exception)->toContain('SATUSEHAT menolak Client ID atau Client Secret')
+        // Pesan kegagalan (tampil di Horizon) tidak memuat secret mana pun.
+        ->not->toContain('rahasia-salah-klinik-b')
+        ->not->toContain('rahasia-klinik-a');
+
+    // Tidak satu pun request FHIR atas nama klinik B.
+    $fhir = collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), '/fhir-r4/'));
+    expect($fhir)->toHaveCount(4) // 2 job A × (pencarian + organisasi)
+        ->and($fhir->map(fn ($pair) => $pair[0]->url())->filter(fn ($url) => str_contains($url, 'org-klinik-b')))->toBeEmpty();
+    // Arsip B hanya mencatat percobaan yang ditolak — tanpa jawaban FHIR, tanpa secret.
+    $b->run(function () {
+        $archives = SatusehatPayloadArchive::all();
+        expect($archives->whereNotNull('http_status')->where('http_status', '<', 400))->toBeEmpty()
+            ->and(json_encode($archives->toArray()))->not->toContain('rahasia');
+    });
 
     FakeSatusehat::up();
 });
@@ -833,6 +925,93 @@ it('tidak membuka antrian klinik lain dengan token display', function () {
     $this->get($this->tenantUrl($a, "/display/{$tokenA}"))
         ->assertOk()
         ->assertInertia(fn (AssertableInertia $p) => $p->where('board.polyclinics', fn ($polis) => collect($polis)->firstWhere('name', 'Poli Gigi')['next'] === ['G-001']));
+});
+
+it('tidak bisa membaca data Sprint 2 klinik lain, baik dari klinik lain maupun dari pusat', function () {
+    // S2-10 butir 3: arsip payload — dan setiap tabel klinis Sprint 2 — hanya
+    // terbaca oleh user MySQL klinik pemiliknya.
+    $a = $this->createTenant('klinik-a');
+    $b = $this->createTenant('klinik-b');
+    $central = DB::connection(config('tenancy.database.central_connection'));
+
+    $tables = ['patients', 'patient_consents', 'queue_entries', 'queue_displays', 'satusehat_payload_archives', 'sequences'];
+
+    foreach ($tables as $table) {
+        // MySQL juga menjawab "denied" untuk tabel yang tidak ada; pastikan ada.
+        $a->run(fn () => expect(DB::getSchemaBuilder()->hasTable($table))->toBeTrue("{$table} tidak ada di klinik A"));
+
+        expectDenied(fn () => $central->select("SELECT * FROM `{$a->db_name}`.`{$table}` LIMIT 1"));
+        $b->run(fn () => expectDenied(fn () => DB::select("SELECT * FROM `{$a->db_name}`.`{$table}` LIMIT 1")));
+    }
+});
+
+it('tidak pernah menampilkan kredensial maupun token SATUSEHAT di halaman, payload job, Horizon, atau arsip', function () {
+    // S2-10 butir 6. Client ID, Secret, dan access token klinik dipakai
+    // sungguhan di sini — diisi lewat layar, token diterbitkan lewat pencarian
+    // NIK — lalu dicari di setiap tempat yang bisa dibaca manusia.
+    FakeSatusehat::register();
+    $a = $this->createTenant('klinik-a');
+    $clientId = 'client-id-klinik-a-7f3c91';
+    $secret = 'secret-klinik-a-9d2e44';
+    $token = FakeSatusehat::tokenFor($clientId);
+    $secrets = [$clientId, $secret, $token];
+
+    $admin = $this->adminOf($a);
+    $this->actingAs($admin)
+        ->put($this->tenantUrl($a, '/settings/satusehat'), ['organization_id' => 'org-klinik-a', 'client_id' => $clientId, 'client_secret' => $secret])
+        ->assertSessionHasNoErrors();
+
+    $registrar = $this->createTenantUser($a, 'registrar');
+    $this->freshProcess();
+    $this->actingAs($registrar)
+        ->postJson($this->tenantUrl($a, '/registration/lookup'), ['nik' => '9271060312000001'])
+        ->assertOk();
+    $patient = $a->run(fn () => Patient::factory()->create(['nik' => '9204014804000002', 'ihs_pending_reason' => IhsPendingReason::NotFound]));
+
+    // Halaman (props Inertia ada di HTML halaman).
+    $pages = [
+        [$admin, ['/', '/users', '/audit-logs', '/settings/satusehat', '/settings/displays']],
+        [$registrar, ['/', '/registration', '/patients', "/patients/{$patient->id}", '/queue']],
+    ];
+    foreach ($pages as [$user, $paths]) {
+        foreach ($paths as $path) {
+            $this->freshProcess();
+            $html = $this->actingAs($user)->get($this->tenantUrl($a, $path))->assertOk()->getContent();
+            foreach ($secrets as $needle) {
+                expect(str_contains($html, $needle))->toBeFalse("{$path} memuat kredensial/token");
+            }
+        }
+    }
+
+    // Payload job di Redis — yang ditampilkan Horizon — lalu jejak Horizon
+    // setelah job berjalan.
+    $queue = $this->queueName;
+    $a->run(function () use ($queue) {
+        RetryPendingIhs::dispatch()->onConnection('redis')->onQueue($queue);
+    });
+    $payloads = implode('', Redis::connection(config('queue.connections.redis.connection'))->lrange('queues:'.$queue, 0, -1));
+    expect($payloads)->toContain('RetryPendingIhs');
+
+    runWorker($this);
+    if (tenancy()->initialized) {
+        tenancy()->end();
+    }
+    expect(failedJobs($queue))->toBeEmpty();
+
+    $horizon = json_encode(app(Laravel\Horizon\Contracts\JobRepository::class)->getRecent()->all());
+    expect($horizon)->toContain('RetryPendingIhs');
+
+    // Arsip transport klinik: tanpa header, tanpa badan permintaan token.
+    $archives = $a->run(fn () => json_encode(SatusehatPayloadArchive::all()->toArray()));
+    expect($archives)->toContain('Patient');
+
+    foreach ([$payloads, $horizon, $archives] as $where) {
+        foreach ($secrets as $needle) {
+            expect(str_contains($where, $needle))->toBeFalse();
+        }
+    }
+
+    FakeSatusehat::up();
 });
 
 it('menyimpan token SATUSEHAT setiap klinik di kunci cache terpisah', function () {

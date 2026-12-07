@@ -20,9 +20,13 @@ class LookupPatientInSatusehat extends TenantAwareJob
 
     public function handleForTenant(): void
     {
-        static::$results[] = [
-            'tenant' => (string) tenant('slug'),
-            'ihs' => SatusehatClient::forCurrentTenant()->searchPatientByNik($this->nik)?->ihsNumber,
-        ];
+        $client = SatusehatClient::forCurrentTenant();
+        $ihs = $client->searchPatientByNik($this->nik)?->ihsNumber;
+
+        // Seperti Encounter kelak (Sprint 3): request yang membawa
+        // organization_id klinik di path/badannya.
+        $client->read('Organization', $client->credential()->organization_id, 'Organisasi klinik');
+
+        static::$results[] = ['tenant' => (string) tenant('slug'), 'ihs' => $ihs];
     }
 }

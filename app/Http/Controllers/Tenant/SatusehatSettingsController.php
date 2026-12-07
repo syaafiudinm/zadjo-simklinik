@@ -94,6 +94,12 @@ class SatusehatSettingsController extends Controller
         $credential->save();
 
         $values = array_intersect_key($credential->getAttributes(), array_flip(array_intersect($changed, ['organization_id', 'client_id', 'client_secret'])));
+        // Log audit dibaca admin klinik dan tidak bisa dihapus: Client ID
+        // dicatat tersamar seperti di layar pengaturan — cukup untuk mengenali
+        // kredensial mana yang dipasang (S2-10). Secret disamarkan AuditLogger.
+        if (array_key_exists('client_id', $values)) {
+            $values['client_id'] = $credential->maskedClientId();
+        }
         $audit->record(
             $isNew ? AuditEvent::Created : AuditEvent::Updated,
             $credential,
